@@ -1,0 +1,2407 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>EPS Manager — Carnet Terrain & Sync Google Drive</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script>
+    // Gestionnaires Google Identity Services & GAPI définis avant chargement asynchrone
+    window.__gapiReady = false;
+    window.__gisReady = false;
+    window.__tokenClient = null;
+    window.__googleAccessToken = null;
+
+    window.onGapiLoaded = function () {
+      if (window.gapi) {
+        gapi.load('picker', function () {
+          window.__gapiReady = true;
+          if (typeof window.updateGoogleUiStatus === 'function') window.updateGoogleUiStatus();
+        });
+      }
+    };
+
+    window.onGisLoaded = function () {
+      window.__gisReady = true;
+      if (typeof window.initGoogleTokenClient === 'function') window.initGoogleTokenClient();
+      if (typeof window.updateGoogleUiStatus === 'function') window.updateGoogleUiStatus();
+    };
+  </script>
+  <script async defer src="https://apis.google.com/js/api.js" onload="onGapiLoaded()"></script>
+  <script async defer src="https://accounts.google.com/gsi/client" onload="onGisLoaded()"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0;
+      width: 100%; height: 100dvh;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+      user-select: none;
+    }
+    input, textarea, select { user-select: text; }
+
+    /* Alerte mode portrait sur tablette */
+    #portrait-warning { display: none; }
+    @media screen and (orientation: portrait) and (max-width: 900px) {
+      #portrait-warning { display: flex; }
+    }
+
+    /* Tableau tactile & colonne élève figée */
+    .table-container {
+      height: calc(100dvh - 102px);
+      overflow: auto;
+      position: relative;
+    }
+    table.eps-grid {
+      border-collapse: separate;
+      border-spacing: 0;
+      width: max-content;
+      min-width: 100%;
+    }
+    table.eps-grid th {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: #1e293b;
+      color: #f8fafc;
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      padding: 10px 10px;
+      border-bottom: 2px solid #0f172a;
+      border-right: 1px solid #334155;
+      white-space: nowrap;
+    }
+    table.eps-grid th.sticky-col,
+    table.eps-grid td.sticky-col {
+      position: sticky;
+      left: 0;
+      z-index: 15;
+    }
+    table.eps-grid th.sticky-col { z-index: 30; background: #0f172a; }
+    table.eps-grid td {
+      padding: 6px 8px;
+      border-bottom: 1px solid #cbd5e1;
+      border-right: 1px solid #e2e8f0;
+      vertical-align: middle;
+      background-color: #ffffff;
+      transition: background-color 0.15s ease;
+    }
+    table.eps-grid tr:nth-child(even) td { background-color: #f8fafc; }
+    table.eps-grid tr.row-dispensed td {
+      background-color: #fee2e2 !important;
+      border-bottom-color: #fca5a5;
+    }
+    table.eps-grid tr.row-dispensed td.sticky-col {
+      background-color: #fecaca !important;
+    }
+
+    /* Select sombre contrasté */
+    select.dark-select {
+      background-color: #1e293b;
+      color: #ffffff;
+      border: 1px solid #475569;
+    }
+    select.dark-select option {
+      background-color: #1e293b;
+      color: #ffffff;
+    }
+
+    /* Scrollbars fines */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: #e2e8f0; }
+    ::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 4px; }
+  </style>
+</head>
+<body>
+
+  <!-- Alerte orientation portrait -->
+  <div id="portrait-warning" class="fixed inset-0 z-[200] bg-slate-900/95 text-white flex-col items-center justify-center p-8 text-center">
+    <div class="text-5xl mb-4">📱↻</div>
+    <h2 class="text-2xl font-bold mb-2">Mode Paysage Recommandé</h2>
+    <p class="text-slate-300 max-w-md mb-6">Tournez votre tablette à l'horizontale pour profiter du carnet terrain et des grilles d'évaluation plein écran.</p>
+    <button onclick="document.getElementById('portrait-warning').style.display='none'" class="px-5 py-3 bg-emerald-600 rounded-xl font-semibold">Continuer quand même</button>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="toast-box" class="fixed bottom-4 right-4 z-[180] flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- ========================================================= -->
+  <!-- SHELL PRINCIPAL                                           -->
+  <!-- ========================================================= -->
+  <div id="main-shell" class="w-full h-full flex flex-col">
+
+    <!-- BARRE SUPÉRIEURE COMPACTE -->
+    <header class="h-[54px] bg-slate-900 text-white px-3 flex items-center justify-between gap-2 shrink-0 border-b border-slate-700">
+      <div class="flex items-center gap-2">
+        <button onclick="openClassesHomeModal()" class="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 px-3 py-1.5 rounded-lg font-bold text-sm shadow transition">
+          <span>🏫</span><span>Classes</span>
+        </button>
+
+        <select id="class-selector" onchange="switchClass(this.value)" class="dark-select px-3 py-1.5 rounded-lg font-bold text-sm cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-400">
+        </select>
+
+        <div class="hidden xl:flex items-center gap-1.5 bg-slate-800 border border-slate-700 px-2.5 py-1 rounded-lg text-xs text-slate-300">
+          <span id="auto-slot-badge" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span id="slot-label">Créneau auto</span>
+        </div>
+
+        <input type="date" id="session-date-input" onchange="changeSessionDate(this.value)" class="bg-slate-800 text-white border border-slate-600 rounded-lg px-2 py-1 text-xs font-semibold" />
+      </div>
+
+      <!-- Actions centrales & droite -->
+      <div class="flex items-center gap-1.5">
+        <button onclick="openTrombiModal()" title="Trombinoscope (Dossier / ZIP / Drive)" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+          <span>📸</span><span class="hidden md:inline">Trombi</span>
+        </button>
+
+        <button onclick="openToolsModal('chrono')" title="Outils EPS : Chrono, Équipes, Roulette, Terrain, Cahier de bord" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+          <span>⏱️</span><span class="hidden md:inline">Outils EPS</span>
+        </button>
+
+        <button onclick="openImportExportModal()" title="Import CSV Pronote & Export" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+          <span>📥</span><span class="hidden md:inline">Pronote / CSV</span>
+        </button>
+
+        <!-- BOUTON SYNCHRONISATION GOOGLE DRIVE -->
+        <button id="btn-drive-sync" onclick="openDriveSyncModal()" class="bg-sky-700 hover:bg-sky-600 border border-sky-500 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow">
+          <span id="drive-sync-dot" class="w-2 h-2 rounded-full bg-amber-300"></span>
+          <span>☁️ Sync Drive</span>
+          <span id="drive-sync-time" class="hidden lg:inline text-[11px] font-normal text-sky-100"></span>
+        </button>
+
+        <button onclick="toggleFullscreen()" id="btn-fullscreen" title="Plein écran tablette" class="bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2.5 py-1.5 rounded-lg text-xs font-bold">
+          ⛶
+        </button>
+      </div>
+    </header>
+
+    <!-- BARRE D'ONGLETS ACTIVITÉS (APSA) -->
+    <div class="h-[48px] bg-slate-200 px-3 flex items-center justify-between gap-2 border-b border-slate-300 shrink-0">
+      <div id="activity-tabs" class="flex items-center gap-1.5 overflow-x-auto py-1"></div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <button onclick="openEvalFocusMode(null)" class="bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1.5 shadow-sm">
+          <span>🎯</span><span>Grille Éval</span>
+        </button>
+        <button onclick="openNewColumnModal()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1 shadow-sm">
+          <span>＋ Colonne</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- TABLEAU PRINCIPAL DE SUIVI -->
+    <main class="table-container flex-1 bg-white">
+      <table class="eps-grid" id="main-table">
+        <thead id="table-head"></thead>
+        <tbody id="table-body"></tbody>
+      </table>
+    </main>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODE PLEIN ÉCRAN ÉPURÉ : GRILLE D'ÉVALUATION SANS SLIDER  -->
+  <!-- ========================================================= -->
+  <div id="eval-focus-overlay" class="fixed inset-0 z-[100] bg-slate-900 hidden flex-col h-[100dvh] w-screen overflow-hidden">
+    <!-- Bandeau ultra-compact : Nom Prénom élève + Navigation + Note + Fermer -->
+    <div class="h-[62px] bg-slate-950 text-white px-4 flex items-center justify-between gap-3 border-b border-slate-800 shrink-0">
+      <div class="flex items-center gap-3">
+        <button onclick="navigateEvalStudent(-1)" class="bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-bold px-4 py-2.5 rounded-xl text-base flex items-center gap-1 border border-slate-700">
+          <span>◀</span><span class="hidden sm:inline">Préc.</span>
+        </button>
+
+        <div class="flex items-center gap-3 bg-slate-900 px-4 py-1.5 rounded-xl border border-slate-800">
+          <img id="eval-student-photo" src="" alt="" class="w-10 h-10 rounded-full object-cover border-2 border-emerald-400 hidden" />
+          <div>
+            <div class="flex items-center gap-2">
+              <span id="eval-student-name" class="text-xl md:text-2xl font-black tracking-tight text-white">DUPONT Jean</span>
+              <span id="eval-dispense-pill" class="hidden bg-red-600 text-white text-xs font-extrabold px-2 py-0.5 rounded-full">DISPENSÉ</span>
+            </div>
+            <div class="text-xs text-slate-400" id="eval-student-meta">Élève 1 / 24 • Activité</div>
+          </div>
+        </div>
+
+        <button onclick="navigateEvalStudent(1)" class="bg-slate-800 hover:bg-slate-700 active:scale-95 text-white font-bold px-4 py-2.5 rounded-xl text-base flex items-center gap-1 border border-slate-700">
+          <span class="hidden sm:inline">Suiv.</span><span>▶</span>
+        </button>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <select id="eval-rubric-selector" onchange="switchEvalRubric(this.value)" class="dark-select px-3 py-2 rounded-xl text-xs font-bold hidden md:block"></select>
+
+        <div class="bg-emerald-950 border-2 border-emerald-500 px-4 py-1.5 rounded-xl text-right">
+          <div class="text-[10px] uppercase tracking-wider text-emerald-300 font-bold">Note Grille</div>
+          <div id="eval-live-score" class="text-xl font-black text-emerald-400">0 / 20</div>
+        </div>
+
+        <button onclick="closeEvalFocusMode()" class="bg-rose-600 hover:bg-rose-500 text-white font-extrabold px-4 py-2.5 rounded-xl text-sm shadow">
+          ✕ Fermer
+        </button>
+      </div>
+    </div>
+
+    <!-- Conteneur de la matrice pleine hauteur SANS SCROLL -->
+    <div id="eval-matrix-container" class="flex-1 p-2.5 flex flex-col gap-2 overflow-hidden bg-slate-900">
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALE 1 : ACCUEIL DES CLASSES & CRÉATION                 -->
+  <!-- ========================================================= -->
+  <div id="modal-classes" class="fixed inset-0 z-[110] bg-slate-950/75 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92dvh] flex flex-col overflow-hidden">
+      <div class="bg-gradient-to-r from-slate-900 to-slate-800 text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h2 class="text-xl font-extrabold">🏫 Mes Classes & Emploi du Temps</h2>
+          <p class="text-xs text-slate-300">Sélectionnez une classe ou importez une nouvelle classe depuis un export CSV Pronote</p>
+        </div>
+        <button onclick="closeModal('modal-classes')" class="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 font-bold text-lg">✕</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Liste des classes existantes -->
+        <div class="lg:col-span-7 flex flex-col gap-3">
+          <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Classes enregistrées</h3>
+          <div id="classes-cards-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+        </div>
+
+        <!-- Formulaire nouvelle classe + Import CSV Pronote -->
+        <div class="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col gap-3">
+          <h3 class="text-sm font-extrabold text-slate-800">➕ Ajouter une nouvelle classe</h3>
+
+          <div class="bg-emerald-50 border border-emerald-200 rounded-lg p-3">
+            <label class="block text-xs font-bold text-emerald-900 mb-1">📄 Import rapide fichier CSV Pronote</label>
+            <input type="file" id="new-class-pronote-file" accept=".csv,.txt" onchange="handlePronoteCsvForNewClass(event)" class="block w-full text-xs text-slate-700 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white hover:file:bg-emerald-700 cursor-pointer" />
+            <p class="text-[11px] text-emerald-700 mt-1">Détecte automatiquement la classe, NOM Prénom, sexe et date de naissance.</p>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Nom de la classe *</label>
+              <input type="text" id="new-class-name" placeholder="Ex: 4ème B" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-semibold" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">1ère Activité (APSA)</label>
+              <input type="text" id="new-class-activity" value="Demi-fond / VMA" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Créneau Emploi du temps</label>
+            <select id="new-class-slot" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs bg-white">
+              <option value="Lundi 08h30 - 10h30">Lundi 08h30 - 10h30</option>
+              <option value="Lundi 10h30 - 12h30">Lundi 10h30 - 12h30</option>
+              <option value="Lundi 14h00 - 16h00">Lundi 14h00 - 16h00</option>
+              <option value="Mercredi (Sem. A) 09h00 - 11h00">Mercredi (Sem. A) 09h00 - 11h00</option>
+              <option value="Mercredi (Sem. B) 09h00 - 11h00">Mercredi (Sem. B) 09h00 - 11h00</option>
+              <option value="Vendredi 08h30 - 10h30">Vendredi 08h30 - 10h30</option>
+              <option value="Vendredi 14h00 - 16h00">Vendredi 14h00 - 16h00</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Liste des élèves (1 par ligne ou pré-remplie par CSV)</label>
+            <textarea id="new-class-students" rows="5" placeholder="DUPONT Jean&#10;MARTIN Alice&#10;BERNARD Lucas" class="w-full border border-slate-300 rounded-lg p-2 text-xs font-mono"></textarea>
+          </div>
+
+          <button onclick="createNewClass()" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold py-2.5 rounded-xl text-sm shadow">
+            Créer la classe
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALE 2 : NOUVELLE COLONNE (9 TYPES - DESIGN ÉMERAUDE)   -->
+  <!-- ========================================================= -->
+  <div id="modal-new-col" class="fixed inset-0 z-[110] bg-slate-950/75 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92dvh] flex flex-col overflow-hidden">
+      <div class="bg-gradient-to-r from-teal-700 to-emerald-500 text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h2 class="text-xl font-extrabold">Nouvelle colonne</h2>
+          <p class="text-xs text-teal-50">Choisissez le type de colonne à ajouter au tableau de l'activité.</p>
+        </div>
+        <button onclick="closeModal('modal-new-col')" class="w-9 h-9 rounded-full bg-white/20 hover:bg-white/30 font-bold text-lg">✕</button>
+      </div>
+
+      <div class="p-4 overflow-y-auto flex flex-col gap-3">
+        <div class="flex flex-col sm:flex-row gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+          <div class="flex-1">
+            <label class="block text-[11px] font-bold uppercase text-slate-500 mb-1">Titre de la colonne</label>
+            <input type="text" id="new-col-title" placeholder="Ex: VMA (km/h), Chrono 500m, Service..." class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold" />
+          </div>
+          <div id="new-col-extra-box" class="sm:w-56 hidden">
+            <label class="block text-[11px] font-bold uppercase text-slate-500 mb-1" id="new-col-extra-label">Paramètre</label>
+            <select id="new-col-extra-select" class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"></select>
+          </div>
+        </div>
+
+        <div class="text-xs font-extrabold uppercase tracking-wider text-teal-700 border-l-4 border-teal-600 pl-2">Type de colonne</div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <button onclick="selectColumnType('check')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black text-lg shrink-0">✓</div>
+            <div><div class="font-bold text-sm text-slate-800">Présence / rendu</div><div class="text-xs text-slate-500">Cases ✓ et ✗ rapides</div></div>
+          </button>
+
+          <button onclick="selectColumnType('text')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center font-black text-lg shrink-0">✎</div>
+            <div><div class="font-bold text-sm text-slate-800">Texte</div><div class="text-xs text-slate-500">Observations libres par élève</div></div>
+          </button>
+
+          <button onclick="selectColumnType('number')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center font-black text-lg shrink-0">#</div>
+            <div><div class="font-bold text-sm text-slate-800">Chiffre</div><div class="text-xs text-slate-500">Note (/20) ou mesure (VMA en km/h...)</div></div>
+          </button>
+
+          <button onclick="selectColumnType('time')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-teal-100 text-teal-700 flex items-center justify-center font-black text-lg shrink-0">⏱</div>
+            <div><div class="font-bold text-sm text-slate-800">Temps</div><div class="text-xs text-slate-500">Chrono, durée (mm:ss.cc)</div></div>
+          </button>
+
+          <button onclick="selectColumnType('icons')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-black text-lg shrink-0">◉</div>
+            <div><div class="font-bold text-sm text-slate-800">Icônes</div><div class="text-xs text-slate-500">Jeu d'icônes rapide par élève</div></div>
+          </button>
+
+          <button onclick="selectColumnType('formula')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-serif italic font-black text-lg shrink-0">ƒ</div>
+            <div><div class="font-bold text-sm text-slate-800">Colonne calculée</div><div class="text-xs text-slate-500">Somme ou moyenne des colonnes</div></div>
+          </button>
+
+          <button onclick="selectColumnType('session')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-yellow-100 text-yellow-700 flex items-center justify-center font-black text-lg shrink-0">★</div>
+            <div><div class="font-bold text-sm text-slate-800">Résultat séance</div><div class="text-xs text-slate-500">Score de match, tournoi ou défi</div></div>
+          </button>
+
+          <button onclick="selectColumnType('rubric')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition">
+            <div class="w-10 h-10 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center font-black text-lg shrink-0">▦</div>
+            <div><div class="font-bold text-sm text-slate-800">Grille d'évaluation</div><div class="text-xs text-slate-500">Items, niveaux et note calculée (Excel/Drive)</div></div>
+          </button>
+
+          <button onclick="selectColumnType('info')" class="col-type-card flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:bg-teal-50/40 text-left transition md:col-span-2">
+            <div class="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center font-black text-lg shrink-0">ℹ</div>
+            <div><div class="font-bold text-sm text-slate-800">Info élève (fiche classe)</div><div class="text-xs text-slate-500">Affiche VMA de référence, équipe, groupe ou sexe</div></div>
+          </button>
+        </div>
+
+        <!-- Zone d'import Excel/Drive si Grille d'évaluation sélectionnée -->
+        <div id="rubric-import-zone" class="hidden bg-orange-50 border border-orange-200 rounded-xl p-3 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div class="text-xs text-orange-900">
+            <div class="font-extrabold">Importer une grille d'évaluation (Excel .xlsx/.xls ou Google Drive)</div>
+            <div>1ère colonne = Critères • Colonnes suivantes = Niveaux de maîtrise (ex: 1 pt, 2 pts, 3 pts, 4 pts)</div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <label class="bg-orange-600 hover:bg-orange-700 text-white font-bold px-3 py-2 rounded-lg text-xs cursor-pointer">
+              📂 Fichier Excel
+              <input type="file" accept=".xlsx,.xls,.csv" onchange="handleRubricExcelUpload(event)" class="hidden" />
+            </label>
+            <button onclick="openGoogleDrivePicker('rubric')" class="bg-sky-700 hover:bg-sky-600 text-white font-bold px-3 py-2 rounded-lg text-xs">
+              ☁️ Google Drive
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALE 3 : SYNCHRONISATION DIRECTE GOOGLE DRIVE           -->
+  <!-- ========================================================= -->
+  <div id="modal-drive-sync" class="fixed inset-0 z-[120] bg-slate-950/80 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92dvh] flex flex-col overflow-hidden">
+      <div class="bg-gradient-to-r from-sky-800 to-blue-600 text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h2 class="text-xl font-extrabold flex items-center gap-2">☁️ Synchronisation Google Drive</h2>
+          <p class="text-xs text-sky-100">Transférez votre carnet complet (élèves, photos, dispenses, grilles) entre Tablette et PC</p>
+        </div>
+        <button onclick="closeModal('modal-drive-sync')" class="w-9 h-9 rounded-full bg-white/20 hover:bg-white/30 font-bold text-lg">✕</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto flex flex-col gap-4">
+        <!-- État de connexion & Actions Sync principales -->
+        <div class="bg-sky-50 border border-sky-200 rounded-xl p-4 flex flex-col gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-extrabold uppercase text-sky-800">Statut de connexion Google</div>
+              <div id="google-conn-status-text" class="text-sm font-bold text-slate-800">Non connecté</div>
+            </div>
+            <button onclick="connectGoogleAccount()" class="bg-sky-700 hover:bg-sky-600 text-white font-extrabold px-4 py-2 rounded-xl text-xs shadow">
+              🔑 Se connecter à Google
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-sky-200">
+            <button onclick="syncPushToDrive()" class="bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white p-3.5 rounded-xl text-left shadow flex items-center gap-3">
+              <span class="text-2xl">⬆️</span>
+              <div>
+                <div class="font-extrabold text-sm">Envoyer vers Drive</div>
+                <div class="text-[11px] text-emerald-100">Sauvegarde cet appareil sur Google Drive</div>
+              </div>
+            </button>
+
+            <button onclick="syncPullFromDrive()" class="bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white p-3.5 rounded-xl text-left shadow flex items-center gap-3">
+              <span class="text-2xl">⬇️</span>
+              <div>
+                <div class="font-extrabold text-sm">Récupérer depuis Drive</div>
+                <div class="text-[11px] text-indigo-100">Charge les dernières données du Drive</div>
+              </div>
+            </button>
+          </div>
+
+          <div class="flex items-center justify-between text-[11px] text-slate-600 pt-1">
+            <span id="sync-last-info">Dernière synchro : jamais effectuée</span>
+            <button onclick="restorePreSyncBackup()" class="text-amber-700 underline font-bold hover:text-amber-900">
+              ↩ Annuler la dernière récupération (filet de sécurité)
+            </button>
+          </div>
+        </div>
+
+        <!-- Configuration OAuth (1 seule fois) -->
+        <details class="bg-slate-50 border border-slate-200 rounded-xl p-3.5" id="google-oauth-details">
+          <summary class="text-xs font-extrabold text-slate-700 cursor-pointer">
+            ⚙️ Configuration Google Cloud (ID Client OAuth 2.0 & Clé API)
+          </summary>
+          <div class="mt-3 flex flex-col gap-2.5 text-xs">
+            <p class="text-slate-600">Collez votre <strong>ID client OAuth Web</strong> (Google Cloud Console) pour activer la synchronisation directe sans serveur sur votre domaine GitHub Pages.</p>
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Client ID OAuth 2.0 (.apps.googleusercontent.com)</label>
+              <input type="text" id="google-client-id-input" placeholder="123456789-xxxx.apps.googleusercontent.com" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 font-mono text-xs" />
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Clé API Google (optionnelle, pour Google Picker)</label>
+              <input type="text" id="google-api-key-input" placeholder="AIzaSy..." class="w-full border border-slate-300 rounded-lg px-3 py-1.5 font-mono text-xs" />
+            </div>
+            <button onclick="saveGoogleCredentials()" class="self-end bg-slate-800 hover:bg-slate-700 text-white font-bold px-4 py-1.5 rounded-lg">
+              Enregistrer sur cet appareil
+            </button>
+          </div>
+        </details>
+
+        <!-- Alternative hors-ligne universelle : Fichier JSON -->
+        <div class="bg-slate-100 border border-slate-300 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-extrabold text-slate-800">💾 Sauvegarde manuelle (.JSON)</div>
+            <div class="text-[11px] text-slate-600">Alternative immédiate sans compte Google (AirDrop, câble, clé USB, mail)</div>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="exportFullBackupJson()" class="bg-slate-800 hover:bg-slate-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs">
+              Exporter .JSON
+            </button>
+            <label class="bg-white hover:bg-slate-50 border border-slate-400 text-slate-800 font-bold px-3 py-1.5 rounded-lg text-xs cursor-pointer">
+              Restaurer .JSON
+              <input type="file" accept=".json" onchange="importFullBackupJson(event)" class="hidden" />
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALE 4 : TROMBINOSCOPE INTELLIGENT                      -->
+  <!-- ========================================================= -->
+  <div id="modal-trombi" class="fixed inset-0 z-[115] bg-slate-950/75 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92dvh] flex flex-col overflow-hidden">
+      <div class="bg-gradient-to-r from-indigo-800 to-violet-700 text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h2 class="text-xl font-extrabold">📸 Trombinoscope Automatique</h2>
+          <p class="text-xs text-indigo-100">Reconnaissance orthographique automatique des fichiers JPEG/PNG (NOM_Prénom ou Prénom NOM)</p>
+        </div>
+        <button onclick="closeModal('modal-trombi')" class="w-9 h-9 rounded-full bg-white/20 hover:bg-white/30 font-bold text-lg">✕</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto flex flex-col gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <label class="bg-indigo-50 hover:bg-indigo-100 border-2 border-dashed border-indigo-400 rounded-xl p-4 text-center cursor-pointer transition">
+            <div class="text-2xl mb-1">📁</div>
+            <div class="font-extrabold text-xs text-indigo-950">Dossier de photos local</div>
+            <div class="text-[11px] text-indigo-700">Sélectionne un dossier complet</div>
+            <input type="file" webkitdirectory directory multiple accept="image/*" onchange="handleTrombiFiles(this.files)" class="hidden" />
+          </label>
+
+          <label class="bg-violet-50 hover:bg-violet-100 border-2 border-dashed border-violet-400 rounded-xl p-4 text-center cursor-pointer transition">
+            <div class="text-2xl mb-1">🗜️</div>
+            <div class="font-extrabold text-xs text-violet-950">Archive .ZIP (Drive)</div>
+            <div class="text-[11px] text-violet-700">Dossier Drive téléchargé en .zip</div>
+            <input type="file" accept=".zip" onchange="handleTrombiZip(event)" class="hidden" />
+          </label>
+
+          <button onclick="openGoogleDrivePicker('trombi')" class="bg-sky-50 hover:bg-sky-100 border-2 border-dashed border-sky-400 rounded-xl p-4 text-center transition">
+            <div class="text-2xl mb-1">☁️</div>
+            <div class="font-extrabold text-xs text-sky-950">Dossier Google Drive</div>
+            <div class="text-[11px] text-sky-700">Import direct depuis votre Drive</div>
+          </button>
+        </div>
+
+        <div id="trombi-preview-zone" class="hidden flex-col gap-3">
+          <div class="flex items-center justify-between bg-slate-100 px-4 py-2 rounded-xl">
+            <span id="trombi-match-summary" class="text-xs font-extrabold text-slate-800">0 correspondance trouvée</span>
+            <button onclick="applyTrombiMatches()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold px-4 py-1.5 rounded-lg text-xs shadow">
+              ✓ Appliquer les photos à la classe
+            </button>
+          </div>
+          <div id="trombi-match-list" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALE 5 : DISPENSE / INAPTITUDE / FICHE ÉLÈVE            -->
+  <!-- ========================================================= -->
+  <div id="modal-dispense" class="fixed inset-0 z-[115] bg-slate-950/75 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[92dvh] flex flex-col overflow-hidden">
+      <div class="bg-rose-700 text-white px-5 py-3.5 flex items-center justify-between">
+        <div>
+          <h2 class="text-lg font-extrabold" id="dispense-modal-title">🩺 Dispense & Suivi Médical</h2>
+          <p class="text-xs text-rose-100">Surligne automatiquement l'élève en rouge pâle pendant la période</p>
+        </div>
+        <button onclick="closeModal('modal-dispense')" class="w-8 h-8 rounded-full bg-white/20 font-bold">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto flex flex-col gap-3">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Date de début</label>
+            <input type="date" id="dispense-start" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Date de fin</label>
+            <input type="date" id="dispense-end" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-700 mb-1">Motif / Aménagement pratique</label>
+          <input type="text" id="dispense-reason" placeholder="Ex: Entorse cheville — rôle d'arbitre / observateur" class="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-sm" />
+        </div>
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs font-bold text-slate-700">📷 Photo du justificatif / certificat</span>
+            <div class="flex gap-2">
+              <label class="bg-rose-600 text-white font-bold px-3 py-1 rounded-lg text-xs cursor-pointer">
+                Prendre / Choisir photo
+                <input type="file" accept="image/*" capture="environment" onchange="handleDispensePhoto(event)" class="hidden" />
+              </label>
+              <button onclick="clearDispensePhoto()" class="bg-slate-200 text-slate-700 font-bold px-2 py-1 rounded-lg text-xs">Effacer</button>
+            </div>
+          </div>
+          <img id="dispense-photo-preview" src="" alt="" class="hidden max-h-40 rounded-lg border border-slate-300 mx-auto" />
+        </div>
+        <div class="flex justify-between pt-2">
+          <button onclick="removeStudentDispense()" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold px-3 py-2 rounded-xl text-xs">Supprimer dispense</button>
+          <button onclick="saveStudentDispense()" class="bg-rose-600 hover:bg-rose-700 text-white font-extrabold px-5 py-2 rounded-xl text-xs shadow">Enregistrer la dispense</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE HISTORIQUE INAPTITUDES -->
+  <div id="modal-inaptitude" class="fixed inset-0 z-[115] bg-slate-950/75 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg flex flex-col overflow-hidden">
+      <div class="bg-amber-600 text-white px-5 py-3.5 flex items-center justify-between">
+        <h2 class="text-lg font-extrabold" id="inapt-modal-title">📋 Historique des Inaptitudes Ponctuelles</h2>
+        <button onclick="closeModal('modal-inaptitude')" class="w-8 h-8 rounded-full bg-white/20 font-bold">✕</button>
+      </div>
+      <div class="p-4 flex flex-col gap-3">
+        <div class="flex gap-2">
+          <input type="date" id="inapt-date" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs" />
+          <input type="text" id="inapt-note" placeholder="Motif (ex: douleur genou, sans certificat)" class="flex-1 border border-slate-300 rounded-lg px-3 py-1.5 text-xs" />
+          <button onclick="addInaptitudeEntry()" class="bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs">+ Ajouter</button>
+        </div>
+        <div id="inapt-history-list" class="max-h-56 overflow-y-auto flex flex-col gap-1.5"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALE 6 : OUTILS EPS (CHRONO, ÉQUIPES, ROULETTE, TERRAIN)-->
+  <!-- ========================================================= -->
+  <div id="modal-tools" class="fixed inset-0 z-[115] bg-slate-950/75 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[88dvh] flex flex-col overflow-hidden">
+      <div class="bg-slate-900 text-white px-5 py-3 flex items-center justify-between">
+        <div class="flex items-center gap-2 overflow-x-auto">
+          <button onclick="switchToolTab('chrono')" id="tab-tool-chrono" class="tool-tab-btn bg-emerald-600 px-3 py-1.5 rounded-lg text-xs font-bold">⏱️ Chrono Multi-élèves</button>
+          <button onclick="switchToolTab('teams')" id="tab-tool-teams" class="tool-tab-btn bg-slate-800 px-3 py-1.5 rounded-lg text-xs font-bold">👥 Générateur d'équipes</button>
+          <button onclick="switchToolTab('wheel')" id="tab-tool-wheel" class="tool-tab-btn bg-slate-800 px-3 py-1.5 rounded-lg text-xs font-bold">🎡 Roulette aléatoire</button>
+          <button onclick="switchToolTab('court')" id="tab-tool-court" class="tool-tab-btn bg-slate-800 px-3 py-1.5 rounded-lg text-xs font-bold">🏟️ Plan de terrain</button>
+          <button onclick="switchToolTab('logbook')" id="tab-tool-logbook" class="tool-tab-btn bg-slate-800 px-3 py-1.5 rounded-lg text-xs font-bold">📓 Cahier de bord</button>
+        </div>
+        <button onclick="closeModal('modal-tools')" class="w-8 h-8 rounded-full bg-white/15 font-bold">✕</button>
+      </div>
+
+      <div id="tool-content-area" class="flex-1 p-4 overflow-y-auto bg-slate-50"></div>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODALE 7 : IMPORT CSV PRONOTE / EXPORT                    -->
+  <!-- ========================================================= -->
+  <div id="modal-io" class="fixed inset-0 z-[115] bg-slate-950/75 hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl flex flex-col overflow-hidden">
+      <div class="bg-slate-800 text-white px-5 py-3.5 flex items-center justify-between">
+        <h2 class="text-lg font-extrabold">📥 Import Pronote & Exports</h2>
+        <button onclick="closeModal('modal-io')" class="w-8 h-8 rounded-full bg-white/20 font-bold">✕</button>
+      </div>
+      <div class="p-5 flex flex-col gap-4">
+        <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-4">
+          <div class="font-extrabold text-sm text-emerald-950 mb-1">📄 Mettre à jour la classe active avec un CSV Pronote</div>
+          <p class="text-xs text-emerald-800 mb-2">Ajoute les nouveaux élèves sans écraser les données déjà saisies.</p>
+          <input type="file" accept=".csv,.txt" onchange="handlePronoteCsvMerge(event)" class="text-xs" />
+        </div>
+
+        <div class="bg-sky-50 border border-sky-200 rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <div class="font-extrabold text-sm text-sky-950">📊 Exporter le tableau en CSV (Pronote / Excel)</div>
+            <div class="text-xs text-sky-800">Exporte toutes les colonnes de l'activité active</div>
+          </div>
+          <button onclick="exportActivityCsv()" class="bg-sky-700 hover:bg-sky-600 text-white font-bold px-4 py-2 rounded-xl text-xs">Télécharger CSV</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ==========================================================================
+   1. ÉTAT GLOBAL & PERSISTANCE LOCALE
+   ========================================================================== */
+const STORAGE_KEY = 'eps_manager_idoceo_v3';
+const BACKUP_PRE_SYNC_KEY = 'eps_manager_pre_sync_backup';
+const GOOGLE_CFG_KEY = 'eps_manager_google_cfg';
+const DRIVE_SYNC_FILENAME = 'EPS_Manager_Sync.json';
+
+function todayISO() {
+  return new Date().toISOString().split('T')[0];
+}
+
+function defaultState() {
+  const c1Id = 'cls_3a';
+  const c2Id = 'cls_4b';
+  const act1Id = 'act_demifond';
+  const act2Id = 'act_volley';
+
+  const defaultRubric = {
+    id: 'rub_default',
+    title: 'Grille Demi-fond / VMA',
+    criteria: [
+      {
+        name: 'Projet d’allure & Régularité',
+        levels: [
+          { label: 'Écart > 4 sec/tour, départ trop rapide', pts: 1 },
+          { label: 'Écart 2 à 4 sec, quelques à-coups', pts: 2 },
+          { label: 'Écart < 2 sec, allure maîtrisée', pts: 3 },
+          { label: 'Régularité parfaite à la seconde près', pts: 4 }
+        ]
+      },
+      {
+        name: 'Engagement & Intensité (% VMA)',
+        levels: [
+          { label: 'Marche fréquente, < 80% VMA', pts: 1 },
+          { label: 'Maintien discontinu, 85-90% VMA', pts: 2 },
+          { label: 'Effort soutenu à 95% VMA', pts: 3 },
+          { label: 'Engagement optimal à 100% VMA', pts: 4 }
+        ]
+      },
+      {
+        name: 'Ressenti & Récupération',
+        levels: [
+          { label: 'Ne repère pas ses sensations', pts: 1 },
+          { label: 'Identifie essoufflement global', pts: 2 },
+          { label: 'Ajuste son allure selon ses repères', pts: 3 },
+          { label: 'Analyse fine FC / respiration / récupération', pts: 4 }
+        ]
+      },
+      {
+        name: 'Rôle d’observateur / Chronométreur',
+        levels: [
+          { label: 'Passif ou erreurs de relevé', pts: 1 },
+          { label: 'Relève les temps de passage', pts: 2 },
+          { label: 'Annonce les écarts en direct', pts: 3 },
+          { label: 'Conseille efficacement son binôme', pts: 4 }
+        ]
+      }
+    ]
+  };
+
+  return {
+    lastModified: Date.now(),
+    lastSyncTime: null,
+    driveFileId: null,
+    sessionDate: todayISO(),
+    activeClassId: c1Id,
+    classes: [
+      {
+        id: c1Id,
+        name: '3ème A',
+        slot: 'Lundi 08h30 - 10h30',
+        activeActivityId: act1Id,
+        students: [
+          { id: 'st_1', name: 'BERNARD Lucas', sex: 'M', birth: '14/05/2011', vma: '14.5', team: 'Équipe A', photo: '' },
+          { id: 'st_2', name: 'DUPONT Jean', sex: 'M', birth: '22/09/2011', vma: '13.0', team: 'Équipe B', photo: '' },
+          { id: 'st_3', name: 'MARTIN Alice', sex: 'F', birth: '03/02/2011', vma: '13.5', team: 'Équipe A', photo: '' },
+          { id: 'st_4', name: 'MOREAU Chloé', sex: 'F', birth: '19/11/2011', vma: '12.5', team: 'Équipe B', photo: '' },
+          { id: 'st_5', name: 'PETIT Hugo', sex: 'M', birth: '08/07/2011', vma: '15.0', team: 'Équipe A', photo: '' },
+          { id: 'st_6', name: 'ROUX Emma', sex: 'F', birth: '30/03/2011', vma: '14.0', team: 'Équipe B', photo: '' }
+        ],
+        activities: [
+          {
+            id: act1Id,
+            name: 'Demi-fond / VMA',
+            columns: [
+              { id: 'col_vma', title: 'VMA (km/h)', type: 'number' },
+              { id: 'col_eval1', title: 'Grille Allure', type: 'rubric', rubric: defaultRubric },
+              { id: 'col_obs', title: 'Observations', type: 'text' }
+            ],
+            records: {
+              'st_1': { tenue: 0, behavior: '+', dispense: null, inaptitudes: [], cells: { col_vma: '14.5', col_eval1: { 0: 2, 1: 3, 2: 2, 3: 3 }, col_obs: 'Très régulier' } },
+              'st_3': { tenue: 1, behavior: '=', dispense: { start: todayISO(), end: '2026-12-20', reason: 'Entorse cheville — Arbitre', photo: '' }, inaptitudes: [], cells: { col_vma: '13.5' } }
+            }
+          },
+          {
+            id: act2Id,
+            name: 'Volley-ball',
+            columns: [
+              { id: 'col_serv', title: 'Service (✓/✗)', type: 'check' },
+              { id: 'col_match', title: 'Pts Tournoi', type: 'session' }
+            ],
+            records: {}
+          }
+        ],
+        courtPositions: {},
+        logbook: [
+          { date: todayISO(), title: 'Séance 1 — Test VMA navette & régularité', notes: 'Groupes de niveau constitués. Prévoir plots tous les 25m.' }
+        ]
+      },
+      {
+        id: c2Id,
+        name: '4ème B',
+        slot: 'Mercredi (Sem. A) 09h00 - 11h00',
+        activeActivityId: 'act_4b_1',
+        students: [
+          { id: 'st_4b_1', name: 'DUBOIS Nathan', sex: 'M', birth: '11/04/2012', vma: '13.5', team: 'Rouges', photo: '' },
+          { id: 'st_4b_2', name: 'LEFEBVRE Léa', sex: 'F', birth: '25/08/2012', vma: '12.5', team: 'Bleus', photo: '' }
+        ],
+        activities: [
+          {
+            id: 'act_4b_1',
+            name: 'Acrosport',
+            columns: [
+              { id: 'col_acro_g', title: 'Grille Figures', type: 'rubric', rubric: defaultRubric }
+            ],
+            records: {}
+          }
+        ],
+        courtPositions: {},
+        logbook: []
+      }
+    ]
+  };
+}
+
+let appState = loadState();
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) { console.warn(e); }
+  return defaultState();
+}
+
+function saveState(markModified = true) {
+  if (markModified) {
+    appState.lastModified = Date.now();
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+  } catch (e) {
+    showToast('⚠️ Mémoire locale pleine : pensez à synchroniser sur Drive.', 'error');
+  }
+  updateDriveSyncBadge();
+}
+
+function showToast(msg, type = 'info') {
+  const box = document.getElementById('toast-box');
+  if (!box) return;
+  const el = document.createElement('div');
+  const bg = type === 'error' ? 'bg-rose-600' : type === 'success' ? 'bg-emerald-600' : 'bg-slate-800';
+  el.className = `${bg} text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold transition transform translate-y-0`;
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => { el.remove(); }, 3400);
+}
+
+/* ==========================================================================
+   2. ACCÈS AUX DONNÉES ACTIVES & EMPLOI DU TEMPS AUTOMATIQUE
+   ========================================================================== */
+function getActiveClass() {
+  return appState.classes.find(c => c.id === appState.activeClassId) || appState.classes[0];
+}
+
+function getActiveActivity() {
+  const cls = getActiveClass();
+  return cls.activities.find(a => a.id === cls.activeActivityId) || cls.activities[0];
+}
+
+function getStudentRecord(act, studentId) {
+  if (!act.records[studentId]) {
+    act.records[studentId] = { tenue: 0, behavior: '=', dispense: null, inaptitudes: [], cells: {} };
+  }
+  return act.records[studentId];
+}
+
+function isDispensedOnDate(dispense, dateStr) {
+  if (!dispense || !dispense.start || !dispense.end) return false;
+  return dateStr >= dispense.start && dateStr <= dispense.end;
+}
+
+function autoDetectClassBySchedule() {
+  const now = new Date();
+  const day = now.getDay(); // 1 = Lundi, 3 = Mercredi, 5 = Vendredi
+  const dayNames = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+  const todayName = dayNames[day];
+  const match = appState.classes.find(c => c.slot && c.slot.toLowerCase().includes(todayName.toLowerCase()));
+  const label = document.getElementById('slot-label');
+  if (match) {
+    appState.activeClassId = match.id;
+    if (label) label.textContent = `Auto : ${match.slot}`;
+  } else {
+    if (label) label.textContent = `${todayName} ${now.getHours()}h${String(now.getMinutes()).padStart(2, '0')}`;
+  }
+}
+
+/* ==========================================================================
+   3. RENDU PRINCIPAL (SÉLECTEUR CLASSES, ONGLETS APSA, TABLEAU TACTILE)
+   ========================================================================== */
+function renderAll() {
+  const cls = getActiveClass();
+  const dateInput = document.getElementById('session-date-input');
+  if (dateInput) dateInput.value = appState.sessionDate || todayISO();
+
+  // Sélecteur de classes
+  const sel = document.getElementById('class-selector');
+  if (sel) {
+    sel.innerHTML = appState.classes.map(c =>
+      `<option value="${c.id}" ${c.id === cls.id ? 'selected' : ''}>${c.name} (${c.students.length})</option>`
+    ).join('');
+  }
+
+  renderActivityTabs();
+  renderTable();
+  updateDriveSyncBadge();
+}
+
+function switchClass(classId) {
+  appState.activeClassId = classId;
+  saveState(false);
+  renderAll();
+}
+
+function changeSessionDate(val) {
+  appState.sessionDate = val;
+  saveState(false);
+  renderTable();
+}
+
+function renderActivityTabs() {
+  const cls = getActiveClass();
+  const act = getActiveActivity();
+  const container = document.getElementById('activity-tabs');
+  if (!container) return;
+
+  let html = cls.activities.map(a => {
+    const active = a.id === act.id;
+    return `<button onclick="switchActivity('${a.id}')" class="px-3.5 py-1.5 rounded-lg text-xs font-extrabold whitespace-nowrap transition ${
+      active ? 'bg-slate-900 text-white shadow' : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-300'
+    }">${a.name}</button>`;
+  }).join('');
+
+  html += `<button onclick="promptNewActivity()" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-300 hover:bg-slate-400 text-slate-800 whitespace-nowrap">+ Activité</button>`;
+  container.innerHTML = html;
+}
+
+function switchActivity(actId) {
+  const cls = getActiveClass();
+  cls.activeActivityId = actId;
+  saveState(false);
+  renderAll();
+}
+
+function promptNewActivity() {
+  const name = prompt("Nom de la nouvelle activité (APSA) :");
+  if (!name || !name.trim()) return;
+  const cls = getActiveClass();
+  const id = 'act_' + Date.now();
+  cls.activities.push({ id, name: name.trim(), columns: [], records: {} });
+  cls.activeActivityId = id;
+  saveState();
+  renderAll();
+}
+
+function renderTable() {
+  const cls = getActiveClass();
+  const act = getActiveActivity();
+  const thead = document.getElementById('table-head');
+  const tbody = document.getElementById('table-body');
+  if (!thead || !tbody) return;
+
+  // En-tête fixe + colonnes dynamiques
+  let headHtml = `<tr>
+    <th class="sticky-col text-left min-w-[205px]">Élève (${cls.students.length})</th>
+    <th class="min-w-[130px]">Dispense</th>
+    <th class="min-w-[95px]">Tenue</th>
+    <th class="min-w-[100px]">Inaptitude</th>
+    <th class="min-w-[105px]">Comportement</th>`;
+
+  act.columns.forEach(col => {
+    headHtml += `<th class="min-w-[125px]">
+      <div class="flex items-center justify-between gap-1">
+        <span>${col.title}</span>
+        <button onclick="deleteColumn('${col.id}')" title="Supprimer la colonne" class="text-slate-400 hover:text-rose-400 text-[10px]">✕</button>
+      </div>
+    </th>`;
+  });
+  headHtml += `</tr>`;
+  thead.innerHTML = headHtml;
+
+  // Tri alphabétique
+  const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+
+  tbody.innerHTML = sortedStudents.map(st => {
+    const rec = getStudentRecord(act, st.id);
+    const dispActive = isDispensedOnDate(rec.dispense, appState.sessionDate);
+    const rowClass = dispActive ? 'row-dispensed' : '';
+
+    // Photo ou initiales
+    const avatarHtml = st.photo
+      ? `<img src="${st.photo}" class="w-8 h-8 rounded-full object-cover border border-slate-300 shrink-0" />`
+      : `<div class="w-8 h-8 rounded-full bg-slate-200 text-slate-700 font-extrabold text-xs flex items-center justify-center shrink-0">${st.name.slice(0, 2).toUpperCase()}</div>`;
+
+    // Dispense
+    const dispHtml = dispActive
+      ? `<button onclick="openDispenseModal('${st.id}')" class="w-full bg-rose-600 text-white font-extrabold px-2 py-1.5 rounded-lg text-[11px] leading-tight shadow-sm">
+          🩺 Dispensé<br><span class="font-normal text-[10px]">→ ${rec.dispense.end.slice(5)}</span>
+        </button>`
+      : `<button onclick="openDispenseModal('${st.id}')" class="w-full bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 font-bold px-2 py-1.5 rounded-lg text-xs border border-slate-200">
+          + Dispense
+        </button>`;
+
+    // Oubli tenue
+    const tenueBadge = rec.tenue > 0 ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-700 border-slate-200';
+    const tenueHtml = `<div class="flex items-center justify-center gap-1">
+      <button onclick="changeTenue('${st.id}', -1)" class="w-6 h-7 rounded bg-slate-200 hover:bg-slate-300 font-bold text-xs">−</button>
+      <span class="px-2 py-1 rounded border font-extrabold text-xs ${tenueBadge}">${rec.tenue}</span>
+      <button onclick="changeTenue('${st.id}', 1)" class="w-7 h-7 rounded bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-sm">+</button>
+    </div>`;
+
+    // Inaptitudes datées
+    const inaptCount = rec.inaptitudes ? rec.inaptitudes.length : 0;
+    const inaptHtml = `<button onclick="openInaptModal('${st.id}')" class="w-full px-2 py-1.5 rounded-lg text-xs font-bold border ${
+      inaptCount > 0 ? 'bg-amber-50 border-amber-400 text-amber-900' : 'bg-slate-100 border-slate-200 text-slate-500'
+    }">${inaptCount > 0 ? `📋 ${inaptCount} date(s)` : 'Aucune'}</button>`;
+
+    // Comportement 3 états (= neutre, + vert, - rouge)
+    const beh = rec.behavior || '=';
+    const behStyle = beh === '+'
+      ? 'bg-emerald-500 text-white border-emerald-600'
+      : (beh === '−' || beh === '-')
+      ? 'bg-rose-600 text-white border-rose-700'
+      : 'bg-slate-200 text-slate-800 border-slate-300';
+    const behHtml = `<button onclick="cycleBehavior('${st.id}')" class="w-12 h-8 rounded-xl border-2 font-black text-base shadow-sm active:scale-90 transition ${behStyle}">${beh}</button>`;
+
+    // Colonnes dynamiques
+    let dynCells = '';
+    act.columns.forEach(col => {
+      dynCells += `<td class="text-center">${renderDynamicCell(act, st, rec, col)}</td>`;
+    });
+
+    return `<tr class="${rowClass}">
+      <td class="sticky-col">
+        <div class="flex items-center gap-2">
+          ${avatarHtml}
+          <div class="truncate">
+            <div class="font-extrabold text-xs text-slate-900 truncate">${st.name}</div>
+            <div class="text-[10px] text-slate-500">${st.vma ? `VMA ${st.vma} km/h` : ''} ${st.team ? `• ${st.team}` : ''}</div>
+          </div>
+        </div>
+      </td>
+      <td class="text-center">${dispHtml}</td>
+      <td class="text-center">${tenueHtml}</td>
+      <td class="text-center">${inaptHtml}</td>
+      <td class="text-center">${behHtml}</td>
+      ${dynCells}
+    </tr>`;
+  }).join('');
+}
+
+function renderDynamicCell(act, student, rec, col) {
+  const val = rec.cells[col.id];
+  if (col.type === 'check') {
+    const state = val || '';
+    const cls = state === '✓' ? 'bg-emerald-500 text-white' : state === '✗' ? 'bg-rose-500 text-white' : 'bg-slate-100 text-slate-400';
+    return `<button onclick="cycleCheckCell('${student.id}', '${col.id}')" class="w-10 h-8 rounded-lg font-black text-sm border border-slate-300 ${cls}">${state || '·'}</button>`;
+  }
+  if (col.type === 'number' || col.type === 'session') {
+    return `<input type="number" step="0.1" value="${val ?? ''}" onchange="updateCellValue('${student.id}', '${col.id}', this.value)" class="w-20 text-center border border-slate-300 rounded-lg py-1 text-xs font-extrabold bg-white focus:ring-2 focus:ring-emerald-400" placeholder="—" />`;
+  }
+  if (col.type === 'time') {
+    return `<input type="text" value="${val ?? ''}" onchange="updateCellValue('${student.id}', '${col.id}', this.value)" class="w-24 text-center border border-slate-300 rounded-lg py-1 text-xs font-mono font-bold bg-white" placeholder="00:00.0" />`;
+  }
+  if (col.type === 'icons') {
+    const icons = ['', '⭐', '🏅', '⚡', '🎯', '⚠️'];
+    const cur = val || '';
+    return `<button onclick="cycleIconCell('${student.id}', '${col.id}')" class="w-11 h-8 rounded-lg bg-indigo-50 border border-indigo-200 text-base">${cur || '○'}</button>`;
+  }
+  if (col.type === 'formula') {
+    const numCols = act.columns.filter(c => c.type === 'number' || c.type === 'session');
+    let sum = 0, count = 0;
+    numCols.forEach(nc => {
+      const v = parseFloat(rec.cells[nc.id]);
+      if (!isNaN(v)) { sum += v; count++; }
+    });
+    const res = count === 0 ? '—' : (col.mode === 'sum' ? sum.toFixed(1) : (sum / count).toFixed(2));
+    return `<span class="inline-block px-2.5 py-1 rounded-lg bg-purple-100 text-purple-900 font-extrabold text-xs">${res}</span>`;
+  }
+  if (col.type === 'rubric') {
+    const score = computeStudentRubricScore(col.rubric, val);
+    return `<button onclick="openEvalFocusMode('${student.id}', '${col.id}')" class="bg-amber-100 hover:bg-amber-200 border border-amber-400 text-amber-950 font-extrabold px-3 py-1.5 rounded-lg text-xs">
+      🎯 ${score !== null ? score + '/20' : 'Évaluer'}
+    </button>`;
+  }
+  if (col.type === 'info') {
+    const field = col.infoField || 'vma';
+    return `<span class="text-xs font-bold text-blue-800 bg-blue-50 px-2 py-1 rounded">${student[field] || '—'}</span>`;
+  }
+  // Texte par défaut
+  return `<input type="text" value="${val ?? ''}" onchange="updateCellValue('${student.id}', '${col.id}', this.value)" class="w-36 border border-slate-300 rounded-lg px-2 py-1 text-xs bg-white" placeholder="Note..." />`;
+}
+
+/* ==========================================================================
+   4. ACTIONS RAPIDES SUR LES CELLULES (TENUE, COMPORTEMENT, DISPENSES)
+   ========================================================================== */
+function changeTenue(studentId, delta) {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, studentId);
+  rec.tenue = Math.max(0, (rec.tenue || 0) + delta);
+  saveState();
+  renderTable();
+}
+
+function cycleBehavior(studentId) {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, studentId);
+  const order = ['=', '+', '−'];
+  const next = order[(order.indexOf(rec.behavior || '=') + 1) % order.length];
+  rec.behavior = next;
+  saveState();
+  renderTable();
+}
+
+function cycleCheckCell(studentId, colId) {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, studentId);
+  const order = ['', '✓', '✗'];
+  rec.cells[colId] = order[(order.indexOf(rec.cells[colId] || '') + 1) % order.length];
+  saveState();
+  renderTable();
+}
+
+function cycleIconCell(studentId, colId) {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, studentId);
+  const icons = ['', '⭐', '🏅', '⚡', '🎯', '⚠️'];
+  rec.cells[colId] = icons[(icons.indexOf(rec.cells[colId] || '') + 1) % icons.length];
+  saveState();
+  renderTable();
+}
+
+function updateCellValue(studentId, colId, value) {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, studentId);
+  rec.cells[colId] = value;
+  saveState();
+  // Rafraîchit les colonnes calculées s'il y en a
+  if (act.columns.some(c => c.type === 'formula')) renderTable();
+}
+
+function deleteColumn(colId) {
+  if (!confirm("Supprimer cette colonne et ses données ?")) return;
+  const act = getActiveActivity();
+  act.columns = act.columns.filter(c => c.id !== colId);
+  saveState();
+  renderTable();
+}
+
+/* Dispenses */
+let currentDispenseStudentId = null;
+let tempDispensePhoto = '';
+
+function openDispenseModal(studentId) {
+  currentDispenseStudentId = studentId;
+  const cls = getActiveClass();
+  const act = getActiveActivity();
+  const st = cls.students.find(s => s.id === studentId);
+  const rec = getStudentRecord(act, studentId);
+
+  document.getElementById('dispense-modal-title').textContent = `🩺 Dispense — ${st.name}`;
+  document.getElementById('dispense-start').value = rec.dispense?.start || appState.sessionDate;
+  document.getElementById('dispense-end').value = rec.dispense?.end || appState.sessionDate;
+  document.getElementById('dispense-reason').value = rec.dispense?.reason || '';
+  tempDispensePhoto = rec.dispense?.photo || '';
+
+  const img = document.getElementById('dispense-photo-preview');
+  if (tempDispensePhoto) { img.src = tempDispensePhoto; img.classList.remove('hidden'); }
+  else { img.classList.add('hidden'); }
+
+  openModal('modal-dispense');
+}
+
+function handleDispensePhoto(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  compressImageFile(file, 600, 0.72).then(dataUrl => {
+    tempDispensePhoto = dataUrl;
+    const img = document.getElementById('dispense-photo-preview');
+    img.src = dataUrl;
+    img.classList.remove('hidden');
+  });
+}
+
+function clearDispensePhoto() {
+  tempDispensePhoto = '';
+  document.getElementById('dispense-photo-preview').classList.add('hidden');
+}
+
+function saveStudentDispense() {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, currentDispenseStudentId);
+  rec.dispense = {
+    start: document.getElementById('dispense-start').value,
+    end: document.getElementById('dispense-end').value,
+    reason: document.getElementById('dispense-reason').value.trim(),
+    photo: tempDispensePhoto
+  };
+  saveState();
+  closeModal('modal-dispense');
+  renderTable();
+  showToast('Dispense enregistrée', 'success');
+}
+
+function removeStudentDispense() {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, currentDispenseStudentId);
+  rec.dispense = null;
+  saveState();
+  closeModal('modal-dispense');
+  renderTable();
+}
+
+/* Historique inaptitudes */
+let currentInaptStudentId = null;
+
+function openInaptModal(studentId) {
+  currentInaptStudentId = studentId;
+  const cls = getActiveClass();
+  const st = cls.students.find(s => s.id === studentId);
+  document.getElementById('inapt-modal-title').textContent = `📋 Inaptitudes — ${st.name}`;
+  document.getElementById('inapt-date').value = appState.sessionDate;
+  document.getElementById('inapt-note').value = '';
+  renderInaptHistory();
+  openModal('modal-inaptitude');
+}
+
+function renderInaptHistory() {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, currentInaptStudentId);
+  const list = document.getElementById('inapt-history-list');
+  const items = rec.inaptitudes || [];
+  if (items.length === 0) {
+    list.innerHTML = `<div class="text-xs text-slate-400 text-center py-4">Aucune inaptitude ponctuelle enregistrée.</div>`;
+    return;
+  }
+  list.innerHTML = items.map((it, idx) => `
+    <div class="flex items-center justify-between bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg text-xs">
+      <div><span class="font-extrabold text-amber-900">${it.date}</span> — <span>${it.note || 'Sans précision'}</span></div>
+      <button onclick="deleteInaptEntry(${idx})" class="text-rose-600 font-bold">✕</button>
+    </div>
+  `).join('');
+}
+
+function addInaptitudeEntry() {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, currentInaptStudentId);
+  if (!rec.inaptitudes) rec.inaptitudes = [];
+  rec.inaptitudes.unshift({
+    date: document.getElementById('inapt-date').value || appState.sessionDate,
+    note: document.getElementById('inapt-note').value.trim()
+  });
+  saveState();
+  renderInaptHistory();
+  renderTable();
+}
+
+function deleteInaptEntry(idx) {
+  const act = getActiveActivity();
+  const rec = getStudentRecord(act, currentInaptStudentId);
+  rec.inaptitudes.splice(idx, 1);
+  saveState();
+  renderInaptHistory();
+  renderTable();
+}
+
+/* ==========================================================================
+   5. MODALE NOUVELLE COLONNE (9 TYPES) & IMPORT GRILLE EXCEL/DRIVE
+   ========================================================================== */
+let pendingRubricData = null;
+
+function openNewColumnModal() {
+  pendingRubricData = null;
+  document.getElementById('new-col-title').value = '';
+  document.getElementById('rubric-import-zone').classList.add('hidden');
+  document.getElementById('new-col-extra-box').classList.add('hidden');
+  openModal('modal-new-col');
+}
+
+function selectColumnType(type) {
+  const act = getActiveActivity();
+  let title = document.getElementById('new-col-title').value.trim();
+
+  if (type === 'rubric') {
+    document.getElementById('rubric-import-zone').classList.remove('hidden');
+    if (!pendingRubricData) {
+      // Crée une grille standard si aucun fichier Excel n'est encore chargé, ou laisse l'utilisateur importer
+      if (!confirm("Voulez-vous créer une grille vierge immédiatement ? (Cliquez sur Annuler pour importer d'abord votre fichier Excel / Google Drive ci-dessous)")) {
+        return;
+      }
+      pendingRubricData = {
+        id: 'rub_' + Date.now(),
+        title: title || 'Grille Évaluation',
+        criteria: [
+          { name: 'Critère 1 — Réalisation motrice', levels: [{ label: 'Niveau 1', pts: 1 }, { label: 'Niveau 2', pts: 2 }, { label: 'Niveau 3', pts: 3 }, { label: 'Niveau 4', pts: 4 }] },
+          { name: 'Critère 2 — Efficacité / Performance', levels: [{ label: 'Niveau 1', pts: 1 }, { label: 'Niveau 2', pts: 2 }, { label: 'Niveau 3', pts: 3 }, { label: 'Niveau 4', pts: 4 }] },
+          { name: 'Critère 3 — Rôles sociaux / Arbitrage', levels: [{ label: 'Niveau 1', pts: 1 }, { label: 'Niveau 2', pts: 2 }, { label: 'Niveau 3', pts: 3 }, { label: 'Niveau 4', pts: 4 }] }
+        ]
+      };
+    }
+    act.columns.push({
+      id: 'col_' + Date.now(),
+      title: title || pendingRubricData.title || 'Grille Éval',
+      type: 'rubric',
+      rubric: pendingRubricData
+    });
+    saveState();
+    closeModal('modal-new-col');
+    renderTable();
+    showToast('Grille d’évaluation ajoutée !', 'success');
+    return;
+  }
+
+  const defaultTitles = {
+    check: 'Présence / Validé',
+    text: 'Observations',
+    number: 'VMA / Mesure',
+    time: 'Chrono',
+    icons: 'Icônes',
+    formula: 'Moyenne',
+    session: 'Résultat séance',
+    info: 'VMA Réf.'
+  };
+
+  const col = {
+    id: 'col_' + Date.now(),
+    title: title || defaultTitles[type] || 'Colonne',
+    type
+  };
+  if (type === 'formula') col.mode = 'avg';
+  if (type === 'info') col.infoField = 'vma';
+
+  act.columns.push(col);
+  saveState();
+  closeModal('modal-new-col');
+  renderTable();
+  showToast(`Colonne « ${col.title} » ajoutée`, 'success');
+}
+
+function handleRubricExcelUpload(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function (e) {
+    parseExcelBufferToRubric(e.target.result, file.name.replace(/\.[^.]+$/, ''));
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function parseExcelBufferToRubric(arrayBuffer, defaultName) {
+  try {
+    const wb = XLSX.read(arrayBuffer, { type: 'array' });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 }).filter(r => r && r.some(c => c !== undefined && String(c).trim() !== ''));
+    if (rows.length < 2) {
+      showToast('Fichier grille trop court', 'error');
+      return;
+    }
+    const headers = rows[0];
+    const criteria = [];
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      const critName = String(r[0] || `Critère ${i}`).trim();
+      const levels = [];
+      for (let j = 1; j < Math.max(headers.length, r.length); j++) {
+        const cellTxt = r[j] !== undefined ? String(r[j]).trim() : '';
+        const headTxt = headers[j] !== undefined ? String(headers[j]).trim() : `Niv. ${j}`;
+        if (cellTxt || headTxt) {
+          levels.push({
+            label: cellTxt || headTxt,
+            pts: j
+          });
+        }
+      }
+      if (levels.length > 0) criteria.push({ name: critName, levels });
+    }
+    pendingRubricData = { id: 'rub_' + Date.now(), title: defaultName, criteria };
+    const titleInput = document.getElementById('new-col-title');
+    if (!titleInput.value.trim()) titleInput.value = defaultName;
+    selectColumnType('rubric');
+  } catch (err) {
+    console.error(err);
+    showToast('Erreur lecture fichier Excel', 'error');
+  }
+}
+
+/* ==========================================================================
+   6. GRILLE D'ÉVALUATION PLEIN ÉCRAN SANS SLIDER (MODE PAYSAGE TABLETTE)
+   ========================================================================== */
+let evalState = { studentIndex: 0, rubricColId: null };
+
+function computeStudentRubricScore(rubric, selections) {
+  if (!rubric || !selections) return null;
+  let totalPts = 0, maxPts = 0, answered = 0;
+  rubric.criteria.forEach((c, idx) => {
+    const critMax = Math.max(...c.levels.map(l => l.pts || 1));
+    maxPts += critMax;
+    const chosenIdx = selections[idx];
+    if (chosenIdx !== undefined && c.levels[chosenIdx]) {
+      totalPts += (c.levels[chosenIdx].pts || 1);
+      answered++;
+    }
+  });
+  if (answered === 0 || maxPts === 0) return null;
+  return ((totalPts / maxPts) * 20).toFixed(1);
+}
+
+function openEvalFocusMode(studentId, colId = null) {
+  const cls = getActiveClass();
+  const act = getActiveActivity();
+  const rubricCols = act.columns.filter(c => c.type === 'rubric');
+
+  if (rubricCols.length === 0) {
+    showToast('Ajoutez d’abord une colonne « Grille d’évaluation » via + Colonne', 'error');
+    openNewColumnModal();
+    return;
+  }
+
+  const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  let idx = 0;
+  if (studentId) {
+    const found = sortedStudents.findIndex(s => s.id === studentId);
+    if (found >= 0) idx = found;
+  }
+
+  evalState.studentIndex = idx;
+  evalState.rubricColId = colId || rubricCols[0].id;
+
+  const rubSel = document.getElementById('eval-rubric-selector');
+  rubSel.innerHTML = rubricCols.map(rc => `<option value="${rc.id}" ${rc.id === evalState.rubricColId ? 'selected' : ''}>${rc.title}</option>`).join('');
+
+  document.getElementById('eval-focus-overlay').classList.remove('hidden');
+  document.getElementById('eval-focus-overlay').classList.add('flex');
+  renderEvalFocusMatrix();
+}
+
+function closeEvalFocusMode() {
+  document.getElementById('eval-focus-overlay').classList.add('hidden');
+  document.getElementById('eval-focus-overlay').classList.remove('flex');
+  renderTable();
+}
+
+function switchEvalRubric(colId) {
+  evalState.rubricColId = colId;
+  renderEvalFocusMatrix();
+}
+
+function navigateEvalStudent(delta) {
+  const cls = getActiveClass();
+  const total = cls.students.length;
+  if (total === 0) return;
+  evalState.studentIndex = (evalState.studentIndex + delta + total) % total;
+  renderEvalFocusMatrix();
+}
+
+function renderEvalFocusMatrix() {
+  const cls = getActiveClass();
+  const act = getActiveActivity();
+  const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  const student = sortedStudents[evalState.studentIndex];
+  const col = act.columns.find(c => c.id === evalState.rubricColId);
+  if (!student || !col || !col.rubric) return;
+
+  const rec = getStudentRecord(act, student.id);
+  const selections = rec.cells[col.id] || {};
+  const dispActive = isDispensedOnDate(rec.dispense, appState.sessionDate);
+
+  document.getElementById('eval-student-name').textContent = student.name;
+  document.getElementById('eval-student-meta').textContent = `Élève ${evalState.studentIndex + 1} / ${sortedStudents.length} • ${act.name} — ${col.title}`;
+
+  const photoEl = document.getElementById('eval-student-photo');
+  if (student.photo) { photoEl.src = student.photo; photoEl.classList.remove('hidden'); }
+  else { photoEl.classList.add('hidden'); }
+
+  const dispPill = document.getElementById('eval-dispense-pill');
+  if (dispActive) dispPill.classList.remove('hidden');
+  else dispPill.classList.add('hidden');
+
+  const score = computeStudentRubricScore(col.rubric, selections);
+  document.getElementById('eval-live-score').textContent = score !== null ? `${score} / 20` : '— / 20';
+
+  const criteria = col.rubric.criteria;
+  const isDense = criteria.length >= 5;
+  const textSize = isDense ? 'text-xs leading-tight' : 'text-sm leading-snug';
+  const critTitleSize = isDense ? 'text-xs' : 'text-sm';
+
+  const container = document.getElementById('eval-matrix-container');
+  container.innerHTML = criteria.map((crit, cIdx) => {
+    const chosen = selections[cIdx];
+    const levelColors = [
+      'border-rose-500 bg-rose-950/70 text-rose-100',
+      'border-amber-500 bg-amber-950/70 text-amber-100',
+      'border-sky-500 bg-sky-950/70 text-sky-100',
+      'border-emerald-500 bg-emerald-950/70 text-emerald-100'
+    ];
+
+    const levelsHtml = crit.levels.map((lvl, lIdx) => {
+      const selected = chosen === lIdx;
+      const activeStyle = selected
+        ? `${levelColors[lIdx % levelColors.length]} ring-2 ring-white scale-[1.01] shadow-lg font-extrabold`
+        : 'border-slate-700 bg-slate-800/90 text-slate-300 hover:bg-slate-700';
+      return `<button onclick="selectRubricLevel(${cIdx}, ${lIdx})" class="flex-1 h-full rounded-xl border-2 px-2.5 py-1.5 flex flex-col justify-between text-left transition ${activeStyle}">
+        <span class="${textSize} line-clamp-3">${lvl.label}</span>
+        <span class="text-[10px] font-black uppercase tracking-wider opacity-80 self-end">${lvl.pts} pt${lvl.pts > 1 ? 's' : ''}</span>
+      </button>`;
+    }).join('');
+
+    return `<div class="flex-1 min-h-0 flex items-stretch gap-2 bg-slate-950/60 border border-slate-800 rounded-xl p-1.5">
+      <div class="w-[25%] shrink-0 bg-slate-800/90 rounded-lg px-3 py-1.5 flex flex-col justify-center border border-slate-700">
+        <div class="font-extrabold text-white ${critTitleSize} line-clamp-2">${crit.name}</div>
+      </div>
+      <div class="flex-1 flex items-stretch gap-2 min-w-0">
+        ${levelsHtml}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function selectRubricLevel(critIdx, levelIdx) {
+  const cls = getActiveClass();
+  const act = getActiveActivity();
+  const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  const student = sortedStudents[evalState.studentIndex];
+  const rec = getStudentRecord(act, student.id);
+
+  if (!rec.cells[evalState.rubricColId]) rec.cells[evalState.rubricColId] = {};
+  if (rec.cells[evalState.rubricColId][critIdx] === levelIdx) {
+    delete rec.cells[evalState.rubricColId][critIdx];
+  } else {
+    rec.cells[evalState.rubricColId][critIdx] = levelIdx;
+  }
+  saveState();
+  renderEvalFocusMatrix();
+}
+
+/* ==========================================================================
+   7. ACCUEIL DES CLASSES & IMPORT CSV PRONOTE
+   ========================================================================== */
+function openClassesHomeModal() {
+  const grid = document.getElementById('classes-cards-grid');
+  grid.innerHTML = appState.classes.map(c => {
+    const isCurrent = c.id === appState.activeClassId;
+    return `<div class="border-2 ${isCurrent ? 'border-emerald-500 bg-emerald-50/40' : 'border-slate-200 bg-white'} rounded-xl p-3.5 flex flex-col justify-between gap-2 shadow-sm">
+      <div>
+        <div class="flex items-center justify-between">
+          <span class="font-black text-base text-slate-900">${c.name}</span>
+          <span class="text-xs font-bold bg-slate-200 text-slate-800 px-2 py-0.5 rounded-full">${c.students.length} élèves</span>
+        </div>
+        <div class="text-xs text-slate-500 mt-1">🕒 ${c.slot || 'Créneau libre'}</div>
+        <div class="text-[11px] text-slate-600 mt-1">APSA : ${c.activities.map(a => a.name).join(', ')}</div>
+      </div>
+      <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
+        <button onclick="switchClass('${c.id}'); closeModal('modal-classes');" class="flex-1 bg-slate-900 hover:bg-slate-800 text-white font-bold py-1.5 rounded-lg text-xs">Ouvrir</button>
+        ${appState.classes.length > 1 ? `<button onclick="deleteClass('${c.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-100 text-rose-700 font-bold text-xs">✕</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+  openModal('modal-classes');
+}
+
+function deleteClass(classId) {
+  if (!confirm("Supprimer définitivement cette classe ?")) return;
+  appState.classes = appState.classes.filter(c => c.id !== classId);
+  if (appState.activeClassId === classId) appState.activeClassId = appState.classes[0].id;
+  saveState();
+  openClassesHomeModal();
+  renderAll();
+}
+
+let parsedPronoteStudentsCache = [];
+
+function parsePronoteCsvText(rawText) {
+  const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return { className: '', students: [] };
+
+  const sep = lines[0].includes(';') ? ';' : ',';
+  const splitCsvLine = (line) => {
+    const out = [];
+    let cur = '', inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') { inQuotes = !inQuotes; }
+      else if (ch === sep && !inQuotes) { out.push(cur.trim()); cur = ''; }
+      else { cur += ch; }
+    }
+    out.push(cur.trim());
+    return out.map(s => s.replace(/^"|"$/g, '').trim());
+  };
+
+  const headers = splitCsvLine(lines[0]).map(h => h.toLowerCase());
+  const idxNom = headers.findIndex(h => h === 'nom' || h.includes('élève') || h.includes('eleve'));
+  const idxPrenom = headers.findIndex(h => h.includes('prénom') || h.includes('prenom'));
+  const idxBirth = headers.findIndex(h => h.includes('né') || h.includes('naissance'));
+  const idxSex = headers.findIndex(h => h.includes('sexe') || h.includes('genre'));
+  const idxClass = headers.findIndex(h => h.includes('classe'));
+
+  const startRow = (idxNom >= 0 || headers[0].includes('nom')) ? 1 : 0;
+  let detectedClass = '';
+  const students = [];
+
+  for (let i = startRow; i < lines.length; i++) {
+    const cols = splitCsvLine(lines[i]);
+    if (!cols[0]) continue;
+    let fullName = '';
+    if (idxNom >= 0 && idxPrenom >= 0 && idxNom !== idxPrenom) {
+      fullName = `${cols[idxNom].toUpperCase()} ${cols[idxPrenom]}`;
+    } else {
+      fullName = cols[idxNom >= 0 ? idxNom : 0];
+    }
+    if (!detectedClass && idxClass >= 0 && cols[idxClass]) detectedClass = cols[idxClass];
+
+    students.push({
+      id: 'st_' + Date.now() + '_' + i,
+      name: fullName.trim(),
+      birth: idxBirth >= 0 ? (cols[idxBirth] || '') : '',
+      sex: idxSex >= 0 ? (cols[idxSex] || '') : '',
+      vma: '',
+      team: '',
+      photo: ''
+    });
+  }
+  return { className: detectedClass, students };
+}
+
+function readCsvFileSmartEncoding(file, callback) {
+  const reader = new FileReader();
+  reader.onload = function (e) {
+    const buf = e.target.result;
+    let text = new TextDecoder('utf-8').decode(buf);
+    if (text.includes('\uFFFD')) {
+      text = new TextDecoder('windows-1252').decode(buf);
+    }
+    callback(text);
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function handlePronoteCsvForNewClass(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  readCsvFileSmartEncoding(file, (text) => {
+    const res = parsePronoteCsvText(text);
+    parsedPronoteStudentsCache = res.students;
+    if (res.className) document.getElementById('new-class-name').value = res.className;
+    document.getElementById('new-class-students').value = res.students.map(s => s.name).join('\n');
+    showToast(`${res.students.length} élèves détectés depuis Pronote`, 'success');
+  });
+}
+
+function createNewClass() {
+  const name = document.getElementById('new-class-name').value.trim();
+  if (!name) { showToast('Indiquez le nom de la classe', 'error'); return; }
+  const actName = document.getElementById('new-class-activity').value.trim() || 'Activité 1';
+  const slot = document.getElementById('new-class-slot').value;
+  const rawLines = document.getElementById('new-class-students').value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+  let students = [];
+  if (parsedPronoteStudentsCache.length > 0 && parsedPronoteStudentsCache.length === rawLines.length) {
+    students = parsedPronoteStudentsCache;
+  } else {
+    students = rawLines.map((line, idx) => ({
+      id: 'st_' + Date.now() + '_' + idx,
+      name: line,
+      birth: '',
+      sex: '',
+      vma: '',
+      team: '',
+      photo: ''
+    }));
+  }
+
+  const newClsId = 'cls_' + Date.now();
+  const newActId = 'act_' + Date.now();
+  appState.classes.push({
+    id: newClsId,
+    name,
+    slot,
+    activeActivityId: newActId,
+    students,
+    activities: [{ id: newActId, name: actName, columns: [], records: {} }],
+    courtPositions: {},
+    logbook: []
+  });
+  appState.activeClassId = newClsId;
+  parsedPronoteStudentsCache = [];
+  saveState();
+  closeModal('modal-classes');
+  renderAll();
+  showToast(`Classe ${name} créée (${students.length} élèves)`, 'success');
+}
+
+function handlePronoteCsvMerge(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  readCsvFileSmartEncoding(file, (text) => {
+    const res = parsePronoteCsvText(text);
+    const cls = getActiveClass();
+    let added = 0;
+    res.students.forEach(ns => {
+      const exists = cls.students.some(es => normalizeStr(es.name) === normalizeStr(ns.name));
+      if (!exists) { cls.students.push(ns); added++; }
+    });
+    saveState();
+    closeModal('modal-io');
+    renderAll();
+    showToast(`${added} nouvel(aux) élève(s) ajouté(s)`, 'success');
+  });
+}
+
+/* ==========================================================================
+   8. TROMBINOSCOPE INTELLIGENT (DOSSIER, ZIP, GOOGLE DRIVE)
+   ========================================================================== */
+let pendingTrombiMatches = [];
+
+function normalizeStr(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findMatchingStudentForFilename(filename, students) {
+  const base = filename.replace(/\.[^.]+$/, '');
+  const cleanFile = normalizeStr(base);
+  if (!cleanFile) return null;
+
+  for (const st of students) {
+    const parts = normalizeStr(st.name).split(' ').filter(Boolean);
+    if (parts.length >= 2) {
+      const allPartsPresent = parts.every(p => cleanFile.includes(p));
+      if (allPartsPresent) return st;
+    } else if (parts.length === 1 && cleanFile.includes(parts[0])) {
+      return st;
+    }
+  }
+  return null;
+}
+
+function compressImageFile(blobOrFile, maxDim = 180, quality = 0.72) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = function (e) {
+      const img = new Image();
+      img.onload = function () {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.round(img.width * scale);
+        const h = Math.round(img.height * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(blobOrFile);
+  });
+}
+
+function openTrombiModal() {
+  pendingTrombiMatches = [];
+  document.getElementById('trombi-preview-zone').classList.add('hidden');
+  openModal('modal-trombi');
+}
+
+async function handleTrombiFiles(fileList) {
+  const cls = getActiveClass();
+  pendingTrombiMatches = [];
+  const files = Array.from(fileList).filter(f => /\.(jpe?g|png|webp)$/i.test(f.name));
+
+  for (const file of files) {
+    const st = findMatchingStudentForFilename(file.name, cls.students);
+    const dataUrl = await compressImageFile(file, 180, 0.72);
+    pendingTrombiMatches.push({ filename: file.name, studentId: st ? st.id : '', dataUrl });
+  }
+  renderTrombiPreview();
+}
+
+async function handleTrombiZip(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const cls = getActiveClass();
+  pendingTrombiMatches = [];
+  const zip = await JSZip.loadAsync(file);
+
+  for (const [path, entry] of Object.entries(zip.files)) {
+    if (entry.dir || !/\.(jpe?g|png|webp)$/i.test(path)) continue;
+    const shortName = path.split('/').pop();
+    const blob = await entry.async('blob');
+    const st = findMatchingStudentForFilename(shortName, cls.students);
+    const dataUrl = await compressImageFile(blob, 180, 0.72);
+    pendingTrombiMatches.push({ filename: shortName, studentId: st ? st.id : '', dataUrl });
+  }
+  renderTrombiPreview();
+}
+
+function renderTrombiPreview() {
+  const cls = getActiveClass();
+  const zone = document.getElementById('trombi-preview-zone');
+  const list = document.getElementById('trombi-match-list');
+  const matchedCount = pendingTrombiMatches.filter(m => m.studentId).length;
+
+  document.getElementById('trombi-match-summary').textContent = `${matchedCount} photo(s) associée(s) sur ${pendingTrombiMatches.length} fichier(s)`;
+  zone.classList.remove('hidden');
+  zone.classList.add('flex');
+
+  list.innerHTML = pendingTrombiMatches.map((m, idx) => {
+    const options = `<option value="">-- Ignorer --</option>` + cls.students.map(s =>
+      `<option value="${s.id}" ${s.id === m.studentId ? 'selected' : ''}>${s.name}</option>`
+    ).join('');
+    return `<div class="flex items-center gap-2 p-2 rounded-lg border ${m.studentId ? 'border-emerald-400 bg-emerald-50/50' : 'border-slate-200 bg-slate-50'}">
+      <img src="${m.dataUrl}" class="w-11 h-11 rounded-full object-cover shrink-0 border" />
+      <div class="min-w-0 flex-1">
+        <div class="text-[10px] text-slate-500 truncate">${m.filename}</div>
+        <select onchange="pendingTrombiMatches[${idx}].studentId = this.value" class="w-full mt-1 border border-slate-300 rounded px-1.5 py-1 text-xs font-bold bg-white">
+          ${options}
+        </select>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function applyTrombiMatches() {
+  const cls = getActiveClass();
+  let count = 0;
+  pendingTrombiMatches.forEach(m => {
+    if (m.studentId) {
+      const st = cls.students.find(s => s.id === m.studentId);
+      if (st) { st.photo = m.dataUrl; count++; }
+    }
+  });
+  saveState();
+  closeModal('modal-trombi');
+  renderAll();
+  showToast(`${count} photo(s) attribuée(s) au trombinoscope !`, 'success');
+}
+
+/* ==========================================================================
+   9. SYNCHRONISATION DIRECTE GOOGLE DRIVE (ZERO-SERVER OAUTH 2.0)
+   ========================================================================== */
+function getGoogleConfig() {
+  try {
+    return JSON.parse(localStorage.getItem(GOOGLE_CFG_KEY)) || { clientId: '', apiKey: '' };
+  } catch (e) { return { clientId: '', apiKey: '' }; }
+}
+
+function saveGoogleCredentials() {
+  const clientId = document.getElementById('google-client-id-input').value.trim();
+  const apiKey = document.getElementById('google-api-key-input').value.trim();
+  localStorage.setItem(GOOGLE_CFG_KEY, JSON.stringify({ clientId, apiKey }));
+  initGoogleTokenClient();
+  showToast('Identifiants Google enregistrés sur cet appareil', 'success');
+}
+
+window.__pendingTokenResolvers = [];
+
+window.initGoogleTokenClient = function () {
+  const cfg = getGoogleConfig();
+  if (!window.google || !google.accounts || !cfg.clientId) return;
+  window.__tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: cfg.clientId,
+    scope: 'https://www.googleapis.com/auth/drive.file',
+    callback: (resp) => {
+      if (resp && resp.access_token) {
+        window.__googleAccessToken = resp.access_token;
+        updateGoogleUiStatus();
+        showToast('Connecté à Google Drive !', 'success');
+        while (window.__pendingTokenResolvers.length > 0) {
+          const r = window.__pendingTokenResolvers.shift();
+          r(resp.access_token);
+        }
+      } else {
+        while (window.__pendingTokenResolvers.length > 0) {
+          const r = window.__pendingTokenResolvers.shift();
+          r(null);
+        }
+      }
+    },
+    error_callback: () => {
+      while (window.__pendingTokenResolvers.length > 0) {
+        const r = window.__pendingTokenResolvers.shift();
+        r(null);
+      }
+    }
+  });
+};
+
+window.updateGoogleUiStatus = function () {
+  const statusEl = document.getElementById('google-conn-status-text');
+  const dot = document.getElementById('drive-sync-dot');
+  if (window.__googleAccessToken) {
+    if (statusEl) statusEl.textContent = '✅ Connecté à Google Drive (Prêt à synchroniser)';
+    if (dot) { dot.classList.remove('bg-amber-300'); dot.classList.add('bg-emerald-400'); }
+  } else {
+    if (statusEl) statusEl.textContent = 'Non connecté (Cliquez sur Se connecter à Google)';
+  }
+};
+
+function updateDriveSyncBadge() {
+  const timeEl = document.getElementById('drive-sync-time');
+  const infoEl = document.getElementById('sync-last-info');
+  if (appState.lastSyncTime) {
+    const d = new Date(appState.lastSyncTime);
+    const hhmm = `${String(d.getHours()).padStart(2, '0')}h${String(d.getMinutes()).padStart(2, '0')}`;
+    if (timeEl) timeEl.textContent = `(${hhmm})`;
+    if (infoEl) infoEl.textContent = `Dernière synchro : ${d.toLocaleDateString('fr-FR')} à ${hhmm}`;
+  }
+}
+
+function openDriveSyncModal() {
+  const cfg = getGoogleConfig();
+  document.getElementById('google-client-id-input').value = cfg.clientId || '';
+  document.getElementById('google-api-key-input').value = cfg.apiKey || '';
+  if (!cfg.clientId) {
+    document.getElementById('google-oauth-details').open = true;
+  }
+  updateGoogleUiStatus();
+  updateDriveSyncBadge();
+  openModal('modal-drive-sync');
+}
+
+function connectGoogleAccount() {
+  const cfg = getGoogleConfig();
+  if (!cfg.clientId) {
+    document.getElementById('google-oauth-details').open = true;
+    showToast('Renseignez d’abord votre Client ID OAuth 2.0 ci-dessous', 'error');
+    return;
+  }
+  if (!window.__tokenClient) initGoogleTokenClient();
+  if (window.__tokenClient) {
+    window.__tokenClient.requestAccessToken({ prompt: 'consent' });
+  } else {
+    showToast('Script Google en cours de chargement, réessayez dans 1 seconde', 'error');
+  }
+}
+
+function ensureDriveToken() {
+  if (window.__googleAccessToken) return Promise.resolve(window.__googleAccessToken);
+  const cfg = getGoogleConfig();
+  if (!cfg.clientId) {
+    openDriveSyncModal();
+    document.getElementById('google-oauth-details').open = true;
+    showToast('Renseignez d’abord votre Client ID OAuth 2.0', 'error');
+    return Promise.resolve(null);
+  }
+  if (!window.__tokenClient) initGoogleTokenClient();
+  if (!window.__tokenClient) {
+    showToast('Script Google en cours de chargement, réessayez dans 1 seconde', 'error');
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    window.__pendingTokenResolvers.push(resolve);
+    window.__tokenClient.requestAccessToken({ prompt: 'consent' });
+  });
+}
+
+async function findSyncFileOnDrive(token) {
+  const q = encodeURIComponent(`name = '${DRIVE_SYNC_FILENAME}' and trashed = false`);
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const data = await res.json();
+  return (data.files && data.files.length > 0) ? data.files[0] : null;
+}
+
+async function syncPushToDrive() {
+  const token = await ensureDriveToken();
+  if (!token) return;
+
+  try {
+    showToast('Envoi de la sauvegarde vers Google Drive...', 'info');
+    appState.lastSyncTime = Date.now();
+    const jsonPayload = JSON.stringify(appState);
+
+    let existing = await findSyncFileOnDrive(token);
+    if (existing) {
+      // Mise à jour directe (PATCH) du fichier existant
+      const uploadRes = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=media`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: jsonPayload
+      });
+      if (!uploadRes.ok) throw new Error('Erreur PATCH Drive');
+      appState.driveFileId = existing.id;
+    } else {
+      // Création multipart d'un nouveau fichier EPS_Manager_Sync.json
+      const metadata = { name: DRIVE_SYNC_FILENAME, mimeType: 'application/json' };
+      const boundary = '-------eps_manager_boundary_2026';
+      const body =
+        `--${boundary}
+Content-Type: application/json; charset=UTF-8
+
+` +
+        `${JSON.stringify(metadata)}
+` +
+        `--${boundary}
+Content-Type: application/json
+
+` +
+        `${jsonPayload}
+--${boundary}--`;
+
+      const createRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': `multipart/related; boundary="${boundary}"`
+        },
+        body
+      });
+      const created = await createRes.json();
+      appState.driveFileId = created.id;
+    }
+
+    saveState(false);
+    showToast('✅ Carnet synchronisé sur Google Drive !', 'success');
+  } catch (err) {
+    console.error(err);
+    showToast('Échec de l’envoi vers Drive (vérifiez votre connexion)', 'error');
+  }
+}
+
+async function syncPullFromDrive() {
+  const token = await ensureDriveToken();
+  if (!token) return;
+
+  try {
+    showToast('Recherche de la sauvegarde sur Google Drive...', 'info');
+    const existing = await findSyncFileOnDrive(token);
+    if (!existing) {
+      showToast('Aucun fichier EPS_Manager_Sync.json trouvé sur votre Drive', 'error');
+      return;
+    }
+
+    const fileRes = await fetch(`https://www.googleapis.com/drive/v3/files/${existing.id}?alt=media`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const remoteState = await fileRes.json();
+
+    if (!remoteState || !Array.isArray(remoteState.classes)) {
+      showToast('Fichier Drive invalide', 'error');
+      return;
+    }
+
+    // Filet de sécurité automatique avant écrasement local
+    localStorage.setItem(BACKUP_PRE_SYNC_KEY, JSON.stringify(appState));
+
+    appState = remoteState;
+    appState.lastSyncTime = Date.now();
+    saveState(false);
+    renderAll();
+    showToast('✅ Données récupérées depuis Google Drive !', 'success');
+  } catch (err) {
+    console.error(err);
+    showToast('Erreur lors de la récupération depuis Drive', 'error');
+  }
+}
+
+function restorePreSyncBackup() {
+  const raw = localStorage.getItem(BACKUP_PRE_SYNC_KEY);
+  if (!raw) {
+    showToast('Aucune copie de sécurité précédente disponible', 'error');
+    return;
+  }
+  appState = JSON.parse(raw);
+  saveState(false);
+  renderAll();
+  showToast('↩ État précédent restauré avec succès', 'success');
+}
+
+/* Google Picker pour importer une grille ou un dossier photo depuis Drive */
+function openGoogleDrivePicker(mode) {
+  const cfg = getGoogleConfig();
+  if (!window.__googleAccessToken) {
+    openDriveSyncModal();
+    showToast('Connectez-vous d’abord à Google Drive', 'info');
+    return;
+  }
+  if (!window.__gapiReady || !cfg.apiKey) {
+    showToast('Clé API Google manquante dans les paramètres Drive (utilisez l’import fichier local ou .ZIP)', 'error');
+    return;
+  }
+
+  const view = new google.picker.DocsView()
+    .setIncludeFolders(true)
+    .setSelectFolderEnabled(mode === 'trombi');
+
+  const picker = new google.picker.PickerBuilder()
+    .addView(view)
+    .setOAuthToken(window.__googleAccessToken)
+    .setDeveloperKey(cfg.apiKey)
+    .setCallback(async (data) => {
+      if (data.action === google.picker.Action.PICKED) {
+        const doc = data.docs[0];
+        if (mode === 'rubric') {
+          const isSheet = doc.mimeType === 'application/vnd.google-apps.spreadsheet';
+          const url = isSheet
+            ? `https://www.googleapis.com/drive/v3/files/${doc.id}/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
+            : `https://www.googleapis.com/drive/v3/files/${doc.id}?alt=media`;
+          const res = await fetch(url, { headers: { Authorization: `Bearer ${window.__googleAccessToken}` } });
+          const buf = await res.arrayBuffer();
+          parseExcelBufferToRubric(buf, doc.name.replace(/\.[^.]+$/, ''));
+        } else if (mode === 'trombi') {
+          const q = encodeURIComponent(`'${doc.id}' in parents and mimeType contains 'image/' and trashed = false`);
+          const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=100`, {
+            headers: { Authorization: `Bearer ${window.__googleAccessToken}` }
+          });
+          const listData = await listRes.json();
+          const cls = getActiveClass();
+          pendingTrombiMatches = [];
+          for (const f of (listData.files || [])) {
+            const imgRes = await fetch(`https://www.googleapis.com/drive/v3/files/${f.id}?alt=media`, {
+              headers: { Authorization: `Bearer ${window.__googleAccessToken}` }
+            });
+            const blob = await imgRes.blob();
+            const st = findMatchingStudentForFilename(f.name, cls.students);
+            const dataUrl = await compressImageFile(blob, 180, 0.72);
+            pendingTrombiMatches.push({ filename: f.name, studentId: st ? st.id : '', dataUrl });
+          }
+          renderTrombiPreview();
+        }
+      }
+    })
+    .build();
+  picker.setVisible(true);
+}
+
+/* ==========================================================================
+   10. SAUVEGARDE JSON MANUELLE & EXPORT CSV PRONOTE
+   ========================================================================== */
+function exportFullBackupJson() {
+  const blob = new Blob([JSON.stringify(appState, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `EPS_Manager_Sauvegarde_${todayISO()}.json`;
+  a.click();
+}
+
+function importFullBackupJson(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function (e) {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (data && Array.isArray(data.classes)) {
+        appState = data;
+        saveState(false);
+        renderAll();
+        closeModal('modal-drive-sync');
+        showToast('Sauvegarde restaurée avec succès !', 'success');
+      }
+    } catch (err) {
+      showToast('Fichier de sauvegarde invalide', 'error');
+    }
+  };
+  reader.readAsText(file);
+}
+
+function exportActivityCsv() {
+  const cls = getActiveClass();
+  const act = getActiveActivity();
+  const headers = ['Élève', 'Dispense', 'Oubli Tenue', 'Inaptitudes', 'Comportement', ...act.columns.map(c => c.title)];
+  const rows = [headers.join(';')];
+
+  cls.students.forEach(st => {
+    const rec = getStudentRecord(act, st.id);
+    const disp = isDispensedOnDate(rec.dispense, appState.sessionDate) ? `Dispensé (${rec.dispense.end})` : 'Non';
+    const vals = act.columns.map(c => {
+      if (c.type === 'rubric') return computeStudentRubricScore(c.rubric, rec.cells[c.id]) ?? '';
+      return rec.cells[c.id] ?? '';
+    });
+    rows.push([st.name, disp, rec.tenue, (rec.inaptitudes || []).length, rec.behavior, ...vals].join(';'));
+  });
+
+  const blob = new Blob(['﻿' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${cls.name}_${act.name}_${appState.sessionDate}.csv`;
+  a.click();
+}
+
+/* ==========================================================================
+   11. OUTILS EPS TERRAIN (CHRONO, ÉQUIPES, ROULETTE, TERRAIN, CAHIER)
+   ========================================================================== */
+let chronoInterval = null;
+let chronoStartTime = 0;
+let chronoElapsed = 0;
+let chronoSplits = {};
+
+function openToolsModal(tab = 'chrono') {
+  openModal('modal-tools');
+  switchToolTab(tab);
+}
+
+function switchToolTab(tab) {
+  document.querySelectorAll('.tool-tab-btn').forEach(b => {
+    b.classList.remove('bg-emerald-600');
+    b.classList.add('bg-slate-800');
+  });
+  const activeBtn = document.getElementById(`tab-tool-${tab}`);
+  if (activeBtn) { activeBtn.classList.remove('bg-slate-800'); activeBtn.classList.add('bg-emerald-600'); }
+
+  const area = document.getElementById('tool-content-area');
+  const cls = getActiveClass();
+
+  if (tab === 'chrono') {
+    area.innerHTML = `
+      <div class="flex flex-col gap-4">
+        <div class="bg-slate-900 text-white rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+          <div id="chrono-display" class="text-4xl md:text-5xl font-mono font-black text-emerald-400">00:00.0</div>
+          <div class="flex items-center gap-2">
+            <button onclick="startChrono()" class="bg-emerald-600 hover:bg-emerald-500 px-5 py-3 rounded-xl font-extrabold text-sm">▶ Démarrer</button>
+            <button onclick="stopChrono()" class="bg-amber-500 hover:bg-amber-400 text-slate-950 px-5 py-3 rounded-xl font-extrabold text-sm">⏸ Pause</button>
+            <button onclick="resetChrono()" class="bg-slate-700 hover:bg-slate-600 px-4 py-3 rounded-xl font-bold text-sm">↺ Zéro</button>
+            <button onclick="exportChronoToColumn()" class="bg-sky-600 hover:bg-sky-500 px-4 py-3 rounded-xl font-extrabold text-sm">📥 Envoyer vers tableau</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+          ${cls.students.map(st => `
+            <button onclick="recordStudentSplit('${st.id}')" class="p-3 rounded-xl border-2 ${chronoSplits[st.id] ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-white'} text-left shadow-sm active:scale-95">
+              <div class="font-extrabold text-xs text-slate-900 truncate">${st.name}</div>
+              <div class="text-base font-mono font-black text-emerald-700 mt-1">${chronoSplits[st.id] || 'Arrêter chrono'}</div>
+            </button>
+          `).join('')}
+        </div>
+      </div>`;
+  } else if (tab === 'teams') {
+    area.innerHTML = `
+      <div class="flex flex-col gap-4">
+        <div class="flex items-center gap-3 bg-white p-3 rounded-xl border">
+          <span class="text-xs font-bold">Nombre d'équipes :</span>
+          <input type="number" id="team-count-input" value="4" min="2" max="10" class="w-16 border rounded-lg px-2 py-1 text-sm font-bold text-center" />
+          <button onclick="generateRandomTeams()" class="bg-emerald-600 text-white font-extrabold px-4 py-2 rounded-xl text-xs">🎲 Générer équipes équilibrées</button>
+        </div>
+        <div id="teams-output" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3"></div>
+      </div>`;
+    generateRandomTeams();
+  } else if (tab === 'wheel') {
+    area.innerHTML = `
+      <div class="flex flex-col items-center justify-center h-full gap-5">
+        <div id="wheel-result" class="w-full max-w-md bg-slate-900 text-emerald-400 text-3xl font-black text-center py-10 px-6 rounded-3xl shadow-xl border-4 border-emerald-500">
+          🎡 Prêt au tirage
+        </div>
+        <button onclick="spinStudentWheel()" class="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-black px-8 py-4 rounded-2xl text-lg shadow-lg">
+          Lancer la roulette (Observer / Arbitrer)
+        </button>
+      </div>`;
+  } else if (tab === 'court') {
+    area.innerHTML = `
+      <div class="flex flex-col gap-3 h-full">
+        <div class="text-xs text-slate-600 font-bold">Touchez un élève pour faire défiler son équipe / poste sur le terrain :</div>
+        <div class="flex-1 bg-emerald-800 border-4 border-white rounded-2xl p-4 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 content-start shadow-inner">
+          ${cls.students.map(st => `
+            <button onclick="cycleStudentTeam('${st.id}')" class="bg-white/95 rounded-xl p-2.5 text-center shadow flex flex-col items-center gap-1">
+              <div class="font-extrabold text-xs text-slate-900 truncate w-full">${st.name}</div>
+              <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${st.team || 'Terrain 1'}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>`;
+  } else if (tab === 'logbook') {
+    area.innerHTML = `
+      <div class="flex flex-col gap-3">
+        <div class="flex gap-2">
+          <input type="text" id="log-title" placeholder="Titre de la séance (ex: Séance 3 — Matchs à thème)" class="flex-1 border rounded-lg px-3 py-2 text-xs font-bold" />
+          <button onclick="addLogbookEntry()" class="bg-emerald-600 text-white font-bold px-4 py-2 rounded-lg text-xs">+ Ajouter au cahier</button>
+        </div>
+        <textarea id="log-notes" rows="2" placeholder="Bilan de séance, matériel à prévoir pour la prochaine fois..." class="w-full border rounded-lg p-2 text-xs"></textarea>
+        <div class="flex flex-col gap-2">
+          ${(cls.logbook || []).map(entry => `
+            <div class="bg-white border rounded-xl p-3">
+              <div class="text-xs font-extrabold text-emerald-800">${entry.date} — ${entry.title}</div>
+              <div class="text-xs text-slate-600 mt-1">${entry.notes}</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>`;
+  }
+}
+
+function formatChrono(ms) {
+  const totalSec = ms / 1000;
+  const min = Math.floor(totalSec / 60);
+  const sec = Math.floor(totalSec % 60);
+  const tenth = Math.floor((ms % 1000) / 100);
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${tenth}`;
+}
+
+function startChrono() {
+  if (chronoInterval) return;
+  chronoStartTime = Date.now() - chronoElapsed;
+  chronoInterval = setInterval(() => {
+    chronoElapsed = Date.now() - chronoStartTime;
+    const disp = document.getElementById('chrono-display');
+    if (disp) disp.textContent = formatChrono(chronoElapsed);
+  }, 100);
+}
+
+function stopChrono() {
+  clearInterval(chronoInterval);
+  chronoInterval = null;
+}
+
+function resetChrono() {
+  stopChrono();
+  chronoElapsed = 0;
+  chronoSplits = {};
+  switchToolTab('chrono');
+}
+
+function recordStudentSplit(studentId) {
+  chronoSplits[studentId] = formatChrono(chronoElapsed);
+  switchToolTab('chrono');
+}
+
+function exportChronoToColumn() {
+  const act = getActiveActivity();
+  const colId = 'col_' + Date.now();
+  act.columns.push({ id: colId, title: `Chrono ${appState.sessionDate.slice(5)}`, type: 'time' });
+  Object.entries(chronoSplits).forEach(([stId, val]) => {
+    const rec = getStudentRecord(act, stId);
+    rec.cells[colId] = val;
+  });
+  saveState();
+  closeModal('modal-tools');
+  renderTable();
+  showToast('Temps importés dans une nouvelle colonne !', 'success');
+}
+
+function generateRandomTeams() {
+  const cls = getActiveClass();
+  const n = Math.max(2, parseInt(document.getElementById('team-count-input')?.value || '4', 10));
+  const shuffled = [...cls.students].sort(() => Math.random() - 0.5);
+  const teams = Array.from({ length: n }, () => []);
+  shuffled.forEach((st, i) => {
+    teams[i % n].push(st);
+    st.team = `Équipe ${ (i % n) + 1 }`;
+  });
+  saveState();
+  const out = document.getElementById('teams-output');
+  if (out) {
+    out.innerHTML = teams.map((t, i) => `
+      <div class="bg-white border rounded-xl p-3 shadow-sm">
+        <div class="font-extrabold text-xs text-emerald-700 mb-2">Équipe ${i + 1} (${t.length})</div>
+        <ul class="text-xs space-y-1">${t.map(s => `<li>• ${s.name}</li>`).join('')}</ul>
+      </div>
+    `).join('');
+  }
+}
+
+function spinStudentWheel() {
+  const cls = getActiveClass();
+  const resEl = document.getElementById('wheel-result');
+  let ticks = 0;
+  const iv = setInterval(() => {
+    const rand = cls.students[Math.floor(Math.random() * cls.students.length)];
+    resEl.textContent = rand ? rand.name : '—';
+    ticks++;
+    if (ticks > 16) clearInterval(iv);
+  }, 60);
+}
+
+function cycleStudentTeam(studentId) {
+  const cls = getActiveClass();
+  const st = cls.students.find(s => s.id === studentId);
+  const labels = ['Terrain 1', 'Terrain 2', 'Terrain 3', 'Arbitrage'];
+  st.team = labels[(labels.indexOf(st.team) + 1) % labels.length];
+  saveState();
+  switchToolTab('court');
+}
+
+function addLogbookEntry() {
+  const cls = getActiveClass();
+  const title = document.getElementById('log-title').value.trim();
+  const notes = document.getElementById('log-notes').value.trim();
+  if (!title) return;
+  if (!cls.logbook) cls.logbook = [];
+  cls.logbook.unshift({ date: appState.sessionDate, title, notes });
+  saveState();
+  switchToolTab('logbook');
+}
+
+/* ==========================================================================
+   12. UTILITAIRES MODALES & PLEIN ÉCRAN TABLETTE
+   ========================================================================== */
+function openModal(id) {
+  const el = document.getElementById(id);
+  if (el) { el.classList.remove('hidden'); el.classList.add('flex'); }
+}
+
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (el) { el.classList.add('hidden'); el.classList.remove('flex'); }
+}
+
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+// Initialisation au chargement
+window.addEventListener('DOMContentLoaded', () => {
+  autoDetectClassBySchedule();
+  renderAll();
+});
+</script>
+</body>
+</html>
